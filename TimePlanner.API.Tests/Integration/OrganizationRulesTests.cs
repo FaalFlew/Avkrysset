@@ -90,6 +90,25 @@ public sealed class OrganizationRulesTests
     }
 
     [Fact]
+    public async Task Only_the_owner_can_remove_an_admin()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var secondAdmin = await _fixture.CreateUserAsync();
+        var codes = await OrgTestKit.ReadJsonAsync(await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/join-codes"), HttpStatusCode.OK);
+        await OrgTestKit.JoinAsync(secondAdmin, codes.GetProperty("adminJoinCode").GetString()!);
+
+        await AssertStatusAsync(
+            await org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{secondAdmin.Id}"),
+            HttpStatusCode.Forbidden, "Only the organization owner can remove an admin.");
+        Assert.Equal(HttpStatusCode.OK, (await secondAdmin.Client.GetAsync($"/api/organizations/{org.OrgId}/members/me")).StatusCode);
+
+        // Admins still remove members; the owner removes admins.
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{org.Member.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Owner.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{secondAdmin.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await secondAdmin.Client.GetAsync($"/api/organizations/{org.OrgId}/members/me")).StatusCode);
+    }
+
+    [Fact]
     public async Task Converted_issues_cannot_be_edited_or_deleted_409()
     {
         var org = await OrgTestKit.CreateAsync(_fixture);

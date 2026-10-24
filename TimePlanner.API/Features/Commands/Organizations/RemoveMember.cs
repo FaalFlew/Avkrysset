@@ -32,7 +32,7 @@ public class RemoveMemberCommandHandler : IRequestHandler<RemoveMemberCommand>
         if (currentUserId == null) throw new UnauthorizedAccessException();
 
         // Authorization Check: Current user must be Admin or Owner.
-        await _context.RequireAdminOrOwner(currentUserId.Value, request.OrganizationId, "You do not have permission to remove members from this organization.", cancellationToken);
+        var actor = await _context.RequireAdminOrOwner(currentUserId.Value, request.OrganizationId, "You do not have permission to remove members from this organization.", cancellationToken);
 
         var membershipToRemove = await _context.OrganizationMemberships
             .FirstOrDefaultAsync(m => m.OrganizationId == request.OrganizationId && m.UserId == request.UserId, cancellationToken);
@@ -47,6 +47,12 @@ public class RemoveMemberCommandHandler : IRequestHandler<RemoveMemberCommand>
         if (membershipToRemove.Role == OrganizationRoles.Owner)
         {
             throw new ConflictException("The organization owner cannot be removed. Transfer ownership first.");
+        }
+
+        // Business Rule (decision Q-E): only the Owner may remove an Admin, consistent with demoting one.
+        if (membershipToRemove.Role == OrganizationRoles.Admin && actor.Role != OrganizationRoles.Owner)
+        {
+            throw new ForbiddenException("Only the organization owner can remove an admin.");
         }
 
         // --- Soft Leave vs. Hard Delete Logic ---
