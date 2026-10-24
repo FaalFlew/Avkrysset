@@ -54,6 +54,9 @@ public class CreateTaskCommandHandler : IRequestHandler<CreateTaskCommand, TaskI
             throw new ValidationException($"Category with ID {request.CategoryId} not found for this user.");
         }
 
+        // The template, if any, must be one of the user's own.
+        await TaskRules.EnsureOwnTemplateAsync(_context, request.TemplateId, userId.Value, cancellationToken);
+
         // 2. Business Rule: Overlap Check against everything in the user's planner
         // (personal tasks and organization tasks assigned to them).
         var newEnd = TaskOverlap.EndOf(request.Start, request.Duration);
