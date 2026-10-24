@@ -193,6 +193,35 @@ public sealed class OrganizationActivityApiTests
             export.GetProperty("entityId").GetString(), export.GetProperty("actorUserId").GetGuid()));
     }
 
+    [Fact]
+    public async Task Members_only_see_task_and_report_activity_that_concerns_them()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var theirs = await OrgTestKit.CreateOrgTaskAsync(org.Owner, org.OrgId, "Salary review for Admin", "2026-11-03T09:00:00.000Z", 1, org.Admin);
+        var mine = await OrgTestKit.CreateOrgTaskAsync(org.Owner, org.OrgId, "Onboarding", "2026-11-03T10:00:00.000Z", 1, org.Member);
+        await UpdateTaskAsync(org.Owner, org.OrgId, theirs, "Salary review for Admin (moved)");
+        var ownExport = $"TP-20261105-{Guid.NewGuid():N}"[..20];
+        var otherExport = $"TP-20261105-{Guid.NewGuid():N}"[..20];
+        await AddExportAsync(org.OrgId, ownExport, requestedBy: org.Owner.Id, subject: org.Member.Id, kind: "Member");
+        await AddExportAsync(org.OrgId, otherExport, requestedBy: org.Owner.Id, subject: null, kind: "Organization");
+
+        var asMember = await PageAsync(org.Member, org.OrgId, "limit=100");
+        var asMemberText = asMember.GetRawText();
+        Assert.DoesNotContain("Salary review", asMemberText);
+        Assert.DoesNotContain(theirs.ToString(), asMemberText);
+        Assert.DoesNotContain(otherExport, asMemberText);
+        var ids = Ids(asMember);
+        Assert.Contains($"task:{mine}:created", ids);
+        Assert.Contains(ids, id => id.StartsWith("member:", StringComparison.Ordinal)); // membership events stay visible
+        Assert.Single(Items(asMember).Values, i => i.GetProperty("entityId").GetString() == ownExport);
+
+        // Owners and admins see everything.
+        var asAdmin = Ids(await PageAsync(org.Admin, org.OrgId, "limit=100"));
+        Assert.Contains($"task:{theirs}:created", asAdmin);
+        Assert.Contains($"task:{theirs}:updated", asAdmin);
+        Assert.Equal(2, Items(await PageAsync(org.Admin, org.OrgId, "limit=100")).Values.Count(i => i.GetProperty("actionType").GetString() == "Exported"));
+    }
+
     // --- Helpers ---
 
     private async Task AddExportAsync(Guid orgId, string documentId, Guid requestedBy, Guid? subject, string kind)

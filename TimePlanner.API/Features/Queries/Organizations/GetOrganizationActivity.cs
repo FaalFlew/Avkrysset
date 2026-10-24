@@ -60,8 +60,12 @@ public class GetOrganizationActivityQueryHandler : IRequestHandler<GetOrganizati
 
         // Authorization: Any active member can view the activity log.
         // Members who left or were removed no longer see the feed.
-        await _context.RequireActiveMember(currentUserId.Value, request.OrganizationId, cancellationToken);
-        var viewer = new Viewer(currentUserId.Value, SeesEverything: true);
+        var membership = await _context.RequireActiveMember(currentUserId.Value, request.OrganizationId, cancellationToken);
+
+        // Decision Q-A: members only see their own tasks (Q6), so their feed has task items only for tasks assigned to
+        // them, and report items only where they requested the report or it is about them. Member, board and
+        // organization items are visible to everyone.
+        var viewer = new Viewer(currentUserId.Value, SeesEverything: AuthorizationExtensions.IsAdminOrOwnerRole(membership.Role));
 
         // Exclusive upper bound on a whole millisecond: then "timestamp < before" means the same for the stored value
         // and for the millisecond the client saw.
