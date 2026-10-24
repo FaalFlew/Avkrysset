@@ -34,7 +34,10 @@ public class InvitationsController : ControllerBase
         return Ok(result);
     }
 
+    // Decision Q-F: no sign-in needed (the 256-bit token is the secret; the invited email is masked).
+    // A signed-in caller also gets matchesCurrentUser.
     [HttpGet("{token}")]
+    [AllowAnonymous]
     [ProducesResponseType(typeof(InvitationPreviewDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetInvitationPreview(string token)
@@ -79,7 +82,10 @@ public class InvitationsController : ControllerBase
         return NoContent();
     }
 
+    // Decision Q-F: whoever holds the email link's token can decline without signing in. Accepting still needs the
+    // invited account.
     [HttpPost("{token}/decline")]
+    [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

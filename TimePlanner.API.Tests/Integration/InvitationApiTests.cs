@@ -258,6 +258,41 @@ public sealed class InvitationApiTests
         Assert.Equal(InvitationStatus.Declined, await ReadAsync(byToken, i => i.Status));
     }
 
+    [Fact]
+    public async Task The_token_alone_previews_and_declines_but_accepting_needs_the_invited_account()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var email = $"newcomer-{Guid.NewGuid():N}@tests.local"; // no account yet
+        var invitationId = await InvitationIdAsync(await InviteAsync(org.Owner, org.OrgId, email, "Admin"));
+        var token = await ReadAsync(invitationId, i => i.Token);
+        var anonymous = _fixture.Factory.CreateClient();
+
+        var preview = await OrgTestKit.ReadJsonAsync(await anonymous.GetAsync($"/api/invitations/{token}"), HttpStatusCode.OK);
+        Assert.Equal(JsonValueKind.Null, preview.GetProperty("matchesCurrentUser").ValueKind);
+        Assert.Equal("n•••@tests.local", preview.GetProperty("invitedEmailMasked").GetString());
+        Assert.Equal(("Admin", org.Owner.Email), (preview.GetProperty("role").GetString(), preview.GetProperty("invitedByDisplayName").GetString()));
+        Assert.DoesNotContain(email, preview.GetRawText());
+
+        // An expired or broken access token is treated as signed out here (the landing page must still load).
+        using (var stale = new HttpRequestMessage(HttpMethod.Get, $"/api/invitations/{token}"))
+        {
+            stale.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "not-a-jwt");
+            Assert.Equal(JsonValueKind.Null,
+                (await OrgTestKit.ReadJsonAsync(await anonymous.SendAsync(stale), HttpStatusCode.OK)).GetProperty("matchesCurrentUser").ValueKind);
+        }
+
+        // Ids are only for signed-in users; accepting needs the account.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"/api/invitations/{invitationId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsync($"/api/invitations/{invitationId}/decline", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsync($"/api/invitations/{token}/accept", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.PostAsync("/api/invitations/unknown-token/decline", null)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await anonymous.PostAsync($"/api/invitations/{token}/decline", null)).StatusCode);
+        Assert.Equal(InvitationStatus.Declined, await ReadAsync(invitationId, i => i.Status));
+        Assert.Equal("Declined", (await OrgTestKit.ReadJsonAsync(await anonymous.GetAsync($"/api/invitations/{token}"), HttpStatusCode.OK))
+            .GetProperty("status").GetString());
+    }
+
     // --- Helpers ---
 
     private static Task<HttpResponseMessage> InviteAsync(TestUser inviter, Guid orgId, string email, string role) =>
