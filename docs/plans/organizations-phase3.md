@@ -1,6 +1,6 @@
 # Phase 3 — Organizations frontend + backend support (implementation spec)
 
-Status: **PLAN, 2026-10-24.** This replaces §5 of `pdf-export-and-organizations.md` and checks it against the code at `6ea08e3`
+Status: **DONE, 2026-10-26** (branches `feature/org-api` … `feature/org-realtime`; reviews in the orchestrator notes). Planned 2026-10-24. This replaces §5 of `pdf-export-and-organizations.md` and checks it against the code at `6ea08e3`
 (`feature/organizations`). D1–D9 and Q1–Q16 there are approved and still apply; this file doesn't repeat them. Line references are
 to `6ea08e3`.
 How to read it: find your sub-phase in §5, then read the §2/§3 contracts it touches, then §6 (permissions) and §7 (tests).

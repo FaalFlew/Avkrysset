@@ -94,6 +94,9 @@ calendar filtered by project (one calendar catches double-bookings across projec
   append-only `OrganizationActivities` table would fix it (fits with Phase 4 exports).
 - Board: the panel-delete confirm counts only visible issues (the server also deletes converted ones; their tasks stay); a member
   opening a scheduled issue reads "Change it there." though members usually can't edit that task.
+- Live updates: regenerating join codes sends no event (other admins see new codes after a reload); activity and analytics
+  refresh on navigation only; users without any organization have no connection, so their invitation inbox updates when they
+  open `/orgs`.
 - Hosting: the SignalR connection registry is in memory (one App Service instance); scaling out needs Azure SignalR Service or a
   backplane.
 
