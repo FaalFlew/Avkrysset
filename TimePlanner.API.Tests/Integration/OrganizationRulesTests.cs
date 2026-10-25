@@ -90,6 +90,25 @@ public sealed class OrganizationRulesTests
     }
 
     [Fact]
+    public async Task Only_the_owner_can_remove_an_admin()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var secondAdmin = await _fixture.CreateUserAsync();
+        var codes = await OrgTestKit.ReadJsonAsync(await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/join-codes"), HttpStatusCode.OK);
+        await OrgTestKit.JoinAsync(secondAdmin, codes.GetProperty("adminJoinCode").GetString()!);
+
+        await AssertStatusAsync(
+            await org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{secondAdmin.Id}"),
+            HttpStatusCode.Forbidden, "Only the organization owner can remove an admin.");
+        Assert.Equal(HttpStatusCode.OK, (await secondAdmin.Client.GetAsync($"/api/organizations/{org.OrgId}/members/me")).StatusCode);
+
+        // Admins still remove members; the owner removes admins.
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{org.Member.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Owner.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{secondAdmin.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await secondAdmin.Client.GetAsync($"/api/organizations/{org.OrgId}/members/me")).StatusCode);
+    }
+
+    [Fact]
     public async Task Converted_issues_cannot_be_edited_or_deleted_409()
     {
         var org = await OrgTestKit.CreateAsync(_fixture);
@@ -281,12 +300,12 @@ public sealed class OrganizationRulesTests
 
         await OrgTestKit.CreateOrgTaskAsync(org.Owner, org.OrgId, "Pair up", "2026-10-23T08:00:00.000Z", 2, org.Member);
         var analytics = await OrgTestKit.ReadJsonAsync(
-            await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/analytics?startDate=2026-10-19T00:00:00.000Z&endDate=2026-10-26T00:00:00.000Z"),
+            await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/analytics?view=weekly&year=2026&from=43&to=43"),
             HttpStatusCode.OK);
         Assert.Contains(analytics.GetProperty("timePerMember").EnumerateArray(), m => m.GetProperty("displayName").GetString() == "Grace");
 
         var activity = await OrgTestKit.ReadJsonAsync(await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/activity"), HttpStatusCode.OK);
-        Assert.Contains(activity.EnumerateArray(), a => a.GetProperty("actorDisplayName").GetString() == "Grace");
+        Assert.Contains(activity.GetProperty("items").EnumerateArray(), a => a.GetProperty("actorDisplayName").GetString() == "Grace");
     }
 
     // --- Migration ---

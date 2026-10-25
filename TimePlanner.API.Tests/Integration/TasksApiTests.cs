@@ -169,6 +169,46 @@ public sealed class TasksApiTests
     }
 
     [Fact]
+    public async Task Tasks_can_only_reference_their_owners_templates()
+    {
+        var user = await _fixture.CreateUserAsync();
+        var other = await _fixture.CreateUserAsync();
+        var foreignTemplate = await CreateTemplateAsync(other, "Secret project");
+        var ownTemplate = await CreateTemplateAsync(user, "Standup");
+
+        // Another user's template id would put its title into this user's analytics and reports.
+        var foreign = await user.Client.PostAsJsonAsync("/api/tasks", new
+        {
+            title = "Mine", start = "2026-12-01T09:00:00.000Z", duration = 1, categoryId = user.CategoryId, templateId = foreignTemplate
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, foreign.StatusCode);
+        Assert.Equal("The specified template was not found for your user.", await OrgTestKit.ReadMessageAsync(foreign));
+
+        // An own template counts even after it was deleted (copies of older tasks keep its id).
+        Assert.Equal(HttpStatusCode.NoContent, (await user.Client.DeleteAsync($"/api/tasktemplates/{ownTemplate}")).StatusCode);
+        var created = await OrgTestKit.ReadJsonAsync(await user.Client.PostAsJsonAsync("/api/tasks", new
+        {
+            title = "Copy", start = "2026-12-01T10:00:00.000Z", duration = 1, categoryId = user.CategoryId, templateId = ownTemplate
+        }), HttpStatusCode.Created);
+        var taskId = created.GetProperty("id").GetGuid();
+
+        var switched = await user.Client.PutAsJsonAsync($"/api/tasks/{taskId}", new
+        {
+            title = "Copy", start = "2026-12-01T10:00:00.000Z", duration = 1, categoryId = user.CategoryId, templateId = foreignTemplate
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, switched.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await user.Client.PutAsJsonAsync($"/api/tasks/{taskId}", new
+        {
+            title = "Copy, later", start = "2026-12-01T11:00:00.000Z", duration = 1, categoryId = user.CategoryId, templateId = ownTemplate
+        })).StatusCode);
+    }
+
+    private static async Task<Guid> CreateTemplateAsync(TestUser user, string title) =>
+        (await OrgTestKit.ReadJsonAsync(
+            await user.Client.PostAsJsonAsync("/api/tasktemplates", new { title, duration = 0.5, categoryId = user.CategoryId }),
+            HttpStatusCode.Created)).GetProperty("id").GetGuid();
+
+    [Fact]
     public async Task Analytics_buckets_by_the_calendar_of_the_X_Time_Zone_header()
     {
         var user = await _fixture.CreateUserAsync();
