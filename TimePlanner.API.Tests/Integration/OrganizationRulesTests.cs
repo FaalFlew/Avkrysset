@@ -37,6 +37,20 @@ public sealed class OrganizationRulesTests
     }
 
     [Fact]
+    public async Task Leaving_without_an_active_membership_is_404()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var leave = $"/api/organizations/{org.OrgId}/members/me/leave";
+
+        await AssertStatusAsync(await org.Outsider.Client.PostAsync(leave, null), HttpStatusCode.NotFound, "Organization not found.");
+        await AssertStatusAsync(await org.Outsider.Client.PostAsync($"/api/organizations/{Guid.NewGuid()}/members/me/leave", null),
+            HttpStatusCode.NotFound, "Organization not found.");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Member.Client.PostAsync(leave, null)).StatusCode);
+        await AssertStatusAsync(await org.Member.Client.PostAsync(leave, null), HttpStatusCode.NotFound, "Organization not found.");
+    }
+
+    [Fact]
     public async Task Ownership_transfer_rules_return_400()
     {
         var org = await OrgTestKit.CreateAsync(_fixture);
@@ -87,6 +101,25 @@ public sealed class OrganizationRulesTests
             await org.Member.Client.PutAsJsonAsync($"/api/organizations/{org.OrgId}/members/{org.Admin.Id}/role",
                 new { organizationId = org.OrgId, userId = org.Admin.Id, newRole = "Member" }),
             HttpStatusCode.Forbidden, "Only the organization owner can demote an admin.");
+    }
+
+    [Fact]
+    public async Task Only_the_owner_can_remove_an_admin()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var secondAdmin = await _fixture.CreateUserAsync();
+        var codes = await OrgTestKit.ReadJsonAsync(await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/join-codes"), HttpStatusCode.OK);
+        await OrgTestKit.JoinAsync(secondAdmin, codes.GetProperty("adminJoinCode").GetString()!);
+
+        await AssertStatusAsync(
+            await org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{secondAdmin.Id}"),
+            HttpStatusCode.Forbidden, "Only the organization owner can remove an admin.");
+        Assert.Equal(HttpStatusCode.OK, (await secondAdmin.Client.GetAsync($"/api/organizations/{org.OrgId}/members/me")).StatusCode);
+
+        // Admins still remove members; the owner removes admins.
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{org.Member.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Owner.Client.DeleteAsync($"/api/organizations/{org.OrgId}/members/{secondAdmin.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await secondAdmin.Client.GetAsync($"/api/organizations/{org.OrgId}/members/me")).StatusCode);
     }
 
     [Fact]
@@ -281,12 +314,12 @@ public sealed class OrganizationRulesTests
 
         await OrgTestKit.CreateOrgTaskAsync(org.Owner, org.OrgId, "Pair up", "2026-10-23T08:00:00.000Z", 2, org.Member);
         var analytics = await OrgTestKit.ReadJsonAsync(
-            await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/analytics?startDate=2026-10-19T00:00:00.000Z&endDate=2026-10-26T00:00:00.000Z"),
+            await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/analytics?view=weekly&year=2026&from=43&to=43"),
             HttpStatusCode.OK);
         Assert.Contains(analytics.GetProperty("timePerMember").EnumerateArray(), m => m.GetProperty("displayName").GetString() == "Grace");
 
         var activity = await OrgTestKit.ReadJsonAsync(await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/activity"), HttpStatusCode.OK);
-        Assert.Contains(activity.EnumerateArray(), a => a.GetProperty("actorDisplayName").GetString() == "Grace");
+        Assert.Contains(activity.GetProperty("items").EnumerateArray(), a => a.GetProperty("actorDisplayName").GetString() == "Grace");
     }
 
     // --- Migration ---

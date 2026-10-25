@@ -142,12 +142,15 @@ public class OrganizationsController : ControllerBase
         return CreatedAtAction("GetOrganizationTaskById", new { organizationId = result.OrganizationId, taskId = result.Id }, result);
     }
 
-    // Add a stub for the CreatedAtAction
+    // One task with the caller's capabilities; members get 404 unless they are an assignee or the creator.
     [HttpGet("{organizationId:guid}/tasks/{taskId:guid}")]
-    public IActionResult GetOrganizationTaskById(Guid organizationId, Guid taskId)
+    [ProducesResponseType(typeof(TaskItemDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOrganizationTaskById(Guid organizationId, Guid taskId)
     {
-        // We will implement this properly in a future step.
-        return Ok(new { Message = $"Endpoint for task {taskId} in organization {organizationId} not implemented yet." });
+        var result = await _mediator.Send(new GetOrganizationTaskQuery(organizationId, taskId));
+        return Ok(result);
     }
 
     [HttpPost("{organizationId:guid}/issue-panels")]
@@ -313,22 +316,31 @@ public class OrganizationsController : ControllerBase
         return NoContent();
     }
 
+    // Selection like reports: view=monthly|weekly|daily&year&from&to (monthly: calendar year + month indexes 0-11;
+    // weekly/daily: ISO week-year + ISO weeks, daily from == to). Resolved and bucketed in the ORGANIZATION's zone;
+    // the X-Time-Zone header is ignored.
     [HttpGet("{organizationId:guid}/analytics")]
     [ProducesResponseType(typeof(OrganizationAnalyticsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetOrganizationAnalytics(
         [FromRoute] Guid organizationId,
-        [FromQuery] DateTime startDate,
-        [FromQuery] DateTime endDate)
+        [FromQuery] string? view, [FromQuery] int? year, [FromQuery] int? from, [FromQuery] int? to)
     {
-        if (startDate >= endDate)
-        {
-            throw new BadRequestException("The start date must be before the end date.");
-        }
+        var result = await _mediator.Send(new GetOrganizationAnalyticsQuery(organizationId, view, year, from, to));
+        return Ok(result);
+    }
 
-        var query = new GetOrganizationAnalyticsQuery(organizationId, startDate, endDate);
-        var result = await _mediator.Send(query);
+    // Calendar years (organization zone) with organization tasks - for a member, tasks assigned to them - newest first.
+    [HttpGet("{organizationId:guid}/analytics/years")]
+    [ProducesResponseType(typeof(List<int>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOrganizationYears(Guid organizationId)
+    {
+        var result = await _mediator.Send(new GetOrganizationYearsQuery(organizationId));
         return Ok(result);
     }
 
@@ -393,6 +405,8 @@ public class OrganizationsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)] // not an issue of this organization
+    [ProducesResponseType(StatusCodes.Status409Conflict)] // already promoted to a task
     public async Task<IActionResult> DeleteIssue(Guid organizationId, Guid panelId, Guid issueId)
     {
         var command = new DeleteIssueCommand(organizationId, panelId, issueId);
@@ -420,13 +434,14 @@ public class OrganizationsController : ControllerBase
         return Ok(result);
     }
 
+    // includeScheduled=true also returns issues already promoted to a task (convertedToTaskId set).
     [HttpGet("{organizationId:guid}/issue-board")]
     [ProducesResponseType(typeof(IssueBoardDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> GetIssueBoard(Guid organizationId)
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetIssueBoard(Guid organizationId, [FromQuery] bool includeScheduled = false)
     {
-        var query = new GetIssueBoardQuery(organizationId);
+        var query = new GetIssueBoardQuery(organizationId, includeScheduled);
         var result = await _mediator.Send(query);
         return Ok(result);
     }
@@ -459,24 +474,19 @@ public class OrganizationsController : ControllerBase
         return NoContent();
     }
 
+    // Same selection and zone rules as the organization analytics. Owner/Admin: any (former) member; Member: themself.
     [HttpGet("{organizationId:guid}/analytics/members/{memberId:guid}")]
     [ProducesResponseType(typeof(MemberAnalyticsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetMemberAnalytics(
-    [FromRoute] Guid organizationId,
-    [FromRoute] Guid memberId,
-    [FromQuery] DateTime startDate,
-    [FromQuery] DateTime endDate)
+        [FromRoute] Guid organizationId,
+        [FromRoute] Guid memberId,
+        [FromQuery] string? view, [FromQuery] int? year, [FromQuery] int? from, [FromQuery] int? to)
     {
-        if (startDate >= endDate)
-        {
-            throw new BadRequestException("The start date must be before the end date.");
-        }
-
-        var query = new GetMemberAnalyticsQuery(organizationId, memberId, startDate, endDate);
-        var result = await _mediator.Send(query);
+        var result = await _mediator.Send(new GetMemberAnalyticsQuery(organizationId, memberId, view, year, from, to));
         return Ok(result);
     }
 
@@ -563,13 +573,17 @@ public class OrganizationsController : ControllerBase
         return Ok(result);
     }
 
+    // Newest first. before: exclusive upper bound (an instant; default now) - pass the previous page's nextBefore.
+    // limit: 1-100 (400 otherwise).
     [HttpGet("{organizationId:guid}/activity")]
-    [ProducesResponseType(typeof(List<ActivityLogDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ActivityPageDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> GetOrganizationActivity(Guid organizationId, [FromQuery] int limit = 50)
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOrganizationActivity(
+        Guid organizationId, [FromQuery] DateTime? before, [FromQuery] int limit = GetOrganizationActivityQuery.DefaultLimit)
     {
-        var query = new GetOrganizationActivityQuery(organizationId, limit);
+        var query = new GetOrganizationActivityQuery(organizationId, before, limit);
         var result = await _mediator.Send(query);
         return Ok(result);
     }
@@ -588,8 +602,35 @@ public class OrganizationsController : ControllerBase
         await _mediator.Send(command);
         return NoContent();
     }
+    // Pending, unexpired invitations, newest first (Owner/Admin).
+    [HttpGet("{organizationId:guid}/invitations")]
+    [ProducesResponseType(typeof(List<OrganizationInvitationDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOrganizationInvitations(Guid organizationId)
+    {
+        var result = await _mediator.Send(new GetOrganizationInvitationsQuery(organizationId));
+        return Ok(result);
+    }
+
+    // Withdraws a pending invitation (status Rescinded).
+    [HttpDelete("{organizationId:guid}/invitations/{inviteId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RescindInvitation(Guid organizationId, Guid inviteId)
+    {
+        await _mediator.Send(new RescindInvitationCommand(organizationId, inviteId));
+        return NoContent();
+    }
+
+    // 409 when the email is already an active member or already has an unexpired pending invitation.
     [HttpPost("{organizationId:guid}/invitations")]
     [ProducesResponseType(typeof(OrganizationInvitationDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]

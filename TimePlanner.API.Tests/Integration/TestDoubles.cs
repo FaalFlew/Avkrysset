@@ -40,6 +40,23 @@ public sealed class RecordingNotificationService : IOrganizationNotificationServ
     public Task MemberSettingsUpdated(Guid organizationId, OrganizationMembershipDto membership) => Record(organizationId, nameof(MemberSettingsUpdated));
 }
 
+/// <summary>Stands in for the Postmark email service: nothing is sent, every message is recorded.</summary>
+public sealed class RecordingEmailService : IEmailService
+{
+    private readonly ConcurrentQueue<SentEmail> _sent = new();
+
+    public SentEmail[] SentTo(string email) =>
+        _sent.Where(e => string.Equals(e.To, email, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    public Task<bool> SendEmailAsync(string toEmail, string subject, string htmlContent)
+    {
+        _sent.Enqueue(new SentEmail(toEmail, subject, htmlContent));
+        return Task.FromResult(true);
+    }
+}
+
+public sealed record SentEmail(string To, string Subject, string HtmlBody);
+
 /// <summary>
 /// Counts the SQL commands the API sends while a counting window is open (tests in the collection
 /// run one at a time, so only the request under test is counted).
@@ -189,6 +206,176 @@ public sealed class FaultInjectionInterceptor : SaveChangesInterceptor
             }
         }
     }
+}
+
+/// <summary>
+/// Holds parallel requests inside the API at one point (a matching SaveChanges, or the start of a transaction) until
+/// all of them got there, so each one has passed its "already exists / still pending?" checks before any of them
+/// writes: the race a handler must survive. Waiting gives up after a few seconds, because a correct handler may stop
+/// the other requests before they reach that point. Arm it with a predicate that matches only the test's own data.
+/// </summary>
+public sealed class RaceGate : ISaveChangesInterceptor, IDbTransactionInterceptor, IDbCommandInterceptor
+{
+    private static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(30);
+
+    private readonly object _gate = new();
+    private Func<DbContext, bool>? _atSave;
+    private bool _atTransactionStart;
+    private int _expected;
+    private TaskCompletionSource _allArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Func<System.Data.Common.DbCommand, bool>? _pauseWhen;
+    private PausedCommand? _paused;
+
+    /// <summary>
+    /// Stops the first SQL command matching <paramref name="when"/> just before it is sent, until the returned handle
+    /// is disposed: one request has passed its checks (<see cref="PausedCommand.Reached"/>), the test runs a competing
+    /// request to completion, then lets the first one write.
+    /// </summary>
+    public PausedCommand PauseCommand(Func<System.Data.Common.DbCommand, bool> when)
+    {
+        var paused = new PausedCommand();
+        lock (_gate)
+        {
+            _pauseWhen = when;
+            _paused = paused;
+        }
+
+        return paused;
+    }
+
+    public async ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+        System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<System.Data.Common.DbDataReader> result,
+        CancellationToken cancellationToken = default)
+    {
+        await PauseIfMatchedAsync(command);
+        return result;
+    }
+
+    public async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+        System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        await PauseIfMatchedAsync(command);
+        return result;
+    }
+
+    private async Task PauseIfMatchedAsync(System.Data.Common.DbCommand command)
+    {
+        PausedCommand? paused;
+        lock (_gate)
+        {
+            paused = _paused;
+            if (paused is null || _pauseWhen is null || !_pauseWhen(command))
+            {
+                return;
+            }
+
+            _paused = null; // the first match only
+            _pauseWhen = null;
+        }
+
+        paused.Arrive();
+        try
+        {
+            await paused.Released.WaitAsync(MaxPause);
+        }
+        catch (TimeoutException)
+        {
+            // Never block the API for good.
+        }
+    }
+
+    /// <summary>The next <paramref name="requests"/> SaveChanges calls matching <paramref name="when"/> wait for each other.</summary>
+    public IDisposable HoldSaves(int requests, Func<DbContext, bool> when) => Arm(requests, when, atTransactionStart: false);
+
+    /// <summary>The next <paramref name="requests"/> transactions the API begins wait for each other.</summary>
+    public IDisposable HoldTransactionStarts(int requests) => Arm(requests, null, atTransactionStart: true);
+
+    public async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+        DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        await ArriveAsync(eventData.Context is { } context && _atSave is { } when && when(context));
+        return result;
+    }
+
+    public async ValueTask<System.Data.Common.DbTransaction> TransactionStartedAsync(
+        System.Data.Common.DbConnection connection, TransactionEndEventData eventData, System.Data.Common.DbTransaction result,
+        CancellationToken cancellationToken = default)
+    {
+        await ArriveAsync(_atTransactionStart);
+        return result;
+    }
+
+    private IDisposable Arm(int requests, Func<DbContext, bool>? atSave, bool atTransactionStart)
+    {
+        lock (_gate)
+        {
+            _atSave = atSave;
+            _atTransactionStart = atTransactionStart;
+            _expected = requests;
+            _allArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        return new Disarmer(this);
+    }
+
+    private async Task ArriveAsync(bool matches)
+    {
+        Task allArrived;
+        lock (_gate)
+        {
+            if (!matches || _expected <= 0)
+            {
+                return;
+            }
+
+            allArrived = _allArrived.Task;
+            if (--_expected == 0)
+            {
+                _allArrived.TrySetResult();
+            }
+        }
+
+        try
+        {
+            await allArrived.WaitAsync(MaxWait);
+        }
+        catch (TimeoutException)
+        {
+            // The others were stopped earlier (or never came): carry on alone.
+        }
+    }
+
+    private sealed class Disarmer(RaceGate owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                owner._atSave = null;
+                owner._atTransactionStart = false;
+                owner._expected = 0;
+                owner._allArrived.TrySetResult();
+            }
+        }
+    }
+}
+
+/// <summary>A command held by <see cref="RaceGate.PauseCommand"/>; disposing it lets the command go.</summary>
+public sealed class PausedCommand : IDisposable
+{
+    private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the matching command is about to be sent.</summary>
+    public Task Reached => _reached.Task;
+
+    internal Task Released => _released.Task;
+
+    internal void Arrive() => _reached.TrySetResult();
+
+    public void Dispose() => _released.TrySetResult();
 }
 
 /// <summary>
