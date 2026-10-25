@@ -24,6 +24,7 @@ import UiBadge from "@/components/ui/UiBadge.vue";
 import UiIconButton from "@/components/ui/UiIconButton.vue";
 import UiMenu from "@/components/ui/UiMenu.vue";
 import type { MenuItem } from "@/components/ui/types";
+import { useBreakpoint } from "@/composables/useMediaQuery";
 import { isScheduled } from "@/lib/board";
 import { displayTitle } from "@/lib/plannerFormat";
 import type { Issue } from "@/types/org";
@@ -49,6 +50,7 @@ const emit = defineEmits<{
   pointerdown: [event: PointerEvent, issue: Issue, el: HTMLElement];
 }>();
 
+const { isCoarse } = useBreakpoint();
 const uid = useId();
 const metaId = `issue-card-meta-${uid}`;
 const rootEl = ref<HTMLElement | null>(null);
@@ -76,13 +78,15 @@ const menuItems = computed<MenuItem[]>(() => {
       onSelect: () => emit("move", props.issue, panel.id),
     }));
   }
+  // Keyboard hints only where a keyboard is likely (not on touch screens).
+  const keys = (...k: string[]) => (isCoarse.value ? undefined : k);
   return [
-    { id: "edit", label: "Edit", icon: Pencil, shortcut: ["Enter"], onSelect: () => emit("open", props.issue) },
+    { id: "edit", label: "Edit", icon: Pencil, shortcut: keys("Enter"), onSelect: () => emit("open", props.issue) },
     {
       id: "move",
       label: "Move to…",
       icon: ArrowRightLeft,
-      shortcut: ["M"],
+      shortcut: keys("M"),
       keepOpen: true,
       onSelect: () => {
         menuMode.value = "move";
@@ -93,8 +97,8 @@ const menuItems = computed<MenuItem[]>(() => {
         });
       },
     },
-    { id: "promote", label: "Schedule as task…", icon: CalendarPlus, shortcut: ["P"], onSelect: () => emit("promote", props.issue) },
-    { id: "delete", label: "Delete", icon: Trash2, danger: true, shortcut: ["Delete"], onSelect: () => emit("delete", props.issue) },
+    { id: "promote", label: "Schedule as task…", icon: CalendarPlus, shortcut: keys("P"), onSelect: () => emit("promote", props.issue) },
+    { id: "delete", label: "Delete", icon: Trash2, danger: true, shortcut: keys("Delete"), onSelect: () => emit("delete", props.issue) },
   ];
 });
 

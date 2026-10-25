@@ -214,6 +214,18 @@ describe("delete + Undo", () => {
     expect(useUIStore().toast).toMatchObject({ type: "info", message: "Deleted “Issue i2”", undo: true });
   });
 
+  it("409 (converted in another tab): says why and ends up as the server has it, not as an editable card", async () => {
+    const store = await openAcme();
+    api.deleteIssue.mockRejectedValueOnce(httpError(409, "Cannot delete an issue that has already been converted to a task. Delete the task instead."));
+    api.getIssueBoard.mockResolvedValueOnce(boardOf({ todo: [issue("i1", "todo", 1)], doing: [issue("i3", "doing", 3)] }));
+
+    expect(await store.deleteIssue("i2")).toBe(false);
+    expect(useUIStore().toast.message).toBe("Cannot delete an issue that has already been converted to a task. Delete the task instead.");
+    await flush();
+    expect(panelIds(store, "todo")).toEqual(["i1"]);
+    expect(store.isBusy("i2")).toBe(false);
+  });
+
   it("a network error puts the issue back", async () => {
     const store = await openAcme();
     api.deleteIssue.mockRejectedValueOnce(networkError());
@@ -267,6 +279,17 @@ describe("promote", () => {
     await flush();
     expect(findIssue(store.board!, "i1")).toBeNull();
     expect(store.isBusy("i1")).toBe(false);
+  });
+
+  it("404 (deleted meanwhile): the card leaves at once and the board is refetched", async () => {
+    const store = await openAcme();
+    api.promoteIssue.mockRejectedValueOnce(httpError(404, "Issue not found in this organization."));
+    api.getIssueBoard.mockResolvedValueOnce(boardOf({ todo: [issue("i2", "todo", 2)], doing: [issue("i3", "doing", 3)] }));
+
+    await expect(store.promoteIssue("i1", input)).rejects.toMatchObject({ response: { status: 404 } });
+    expect(findIssue(store.board!, "i1")).toBeNull();
+    await flush();
+    expect(api.getIssueBoard).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -234,7 +234,7 @@ function onPanelKeydown(event: KeyboardEvent): void {
       <p class="promote__zone">
         <Globe :size="14" aria-hidden="true" />
         <span>
-          Times are in your time zone, {{ myZoneLabel }}.<template v-if="orgTimeNote"> {{ orgTimeNote }}</template>
+          Times are in your time zone, {{ myZoneLabel }}.{{ orgTimeNote ? ` ${orgTimeNote}` : "" }}
         </span>
       </p>
 

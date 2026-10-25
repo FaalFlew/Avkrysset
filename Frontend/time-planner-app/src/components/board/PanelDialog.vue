@@ -51,14 +51,18 @@ async function submit(): Promise<void> {
   saving.value = true;
   error.value = "";
   try {
+    let saved: { id: string; name: string };
     if (props.panel) {
       await store.renamePanel(props.panel.id, trimmed);
-      emit("saved", { id: props.panel.id, name: trimmed });
+      saved = { id: props.panel.id, name: trimmed };
     } else {
       const created = await store.createPanel(trimmed);
-      emit("saved", { id: created.id, name: created.name });
+      saved = { id: created.id, name: created.name };
     }
+    // Close first: the dialog hands focus back to its opener as it closes, so the parent can
+    // move focus (to the new panel) after its next tick.
     open.value = false;
+    emit("saved", saved);
   } catch (e) {
     if (isSessionChangedError(e)) return;
     error.value = apiErrorMessage(e, isRename.value ? "Couldn't rename the panel." : "Couldn't create the panel.");
