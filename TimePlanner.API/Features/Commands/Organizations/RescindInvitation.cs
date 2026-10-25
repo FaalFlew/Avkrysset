@@ -45,7 +45,8 @@ public class RescindInvitationCommandHandler : IRequestHandler<RescindInvitation
             throw InvitationProjections.AlreadyAnswered(status);
         }
 
-        invitation.Status = InvitationStatus.Rescinded;
-        await _context.SaveChangesAsync(cancellationToken);
+        // 409 when the invitee answered meanwhile (a rescind must not overwrite an acceptance).
+        await DeclineInvitationCommandHandler.AnswerAsync(
+            _context, invitation.Id, InvitationStatus.Rescinded, currentUserId, cancellationToken);
     }
 }

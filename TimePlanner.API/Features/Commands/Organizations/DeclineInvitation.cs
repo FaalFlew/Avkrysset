@@ -43,8 +43,37 @@ public class DeclineInvitationCommandHandler : IRequestHandler<DeclineInvitation
 
         await EnsurePendingAsync(_context, invitation, cancellationToken);
 
-        invitation.Status = InvitationStatus.Declined;
-        await _context.SaveChangesAsync(cancellationToken);
+        await AnswerAsync(_context, invitation.Id, InvitationStatus.Declined, _currentUserService.UserId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Moves a pending invitation to <paramref name="newStatus"/> with one conditional UPDATE. Answers sent at the same
+    /// moment (a double click, accept in one tab and decline in another, a rescind while the invitee accepts) all pass
+    /// <see cref="EnsurePendingAsync"/>; only the first UPDATE still finds the row pending, the others get the usual 409.
+    /// ExecuteUpdate skips SaveChanges, so the audit columns are set here.
+    /// </summary>
+    public static async Task AnswerAsync(
+        ApplicationDbContext context, Guid invitationId, string newStatus, Guid? userId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        var changed = await context.OrganizationInvitations
+            .Where(i => i.Id == invitationId && i.Status == InvitationStatus.Pending)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(i => i.Status, newStatus)
+                .SetProperty(i => i.UpdatedByUserId, userId)
+                .SetProperty(i => i.UpdatedOnUtc, now), cancellationToken);
+        if (changed == 1)
+        {
+            return;
+        }
+
+        var status = await context.OrganizationInvitations.AsNoTracking()
+            .Where(i => i.Id == invitationId)
+            .Select(i => i.Status)
+            .FirstOrDefaultAsync(cancellationToken);
+        throw status is null
+            ? new KeyNotFoundException(InvitationProjections.NotFoundMessage)
+            : InvitationProjections.AlreadyAnswered(status);
     }
 
     /// <summary>
