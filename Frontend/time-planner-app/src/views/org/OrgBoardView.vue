@@ -131,6 +131,35 @@ function focusIsLost(): boolean {
   return !active || active === document.body || !document.contains(active);
 }
 
+// A card can vanish under the keyboard focus without a local action: the refetch after a
+// conflict (promoted or deleted in another tab), a 404, another admin's change. Focus would
+// drop to <body>; keep it on the card where it went, else on its neighbour.
+let focusedCard: { issueId: string; el: Element } | null = null;
+watch(
+  () => store.board,
+  () => {
+    // Before the cards re-render: which one (if any) has the focus.
+    const el = document.activeElement;
+    const issueId = el?.closest<HTMLElement>("li[data-issue-id]")?.dataset.issueId;
+    focusedCard = el && issueId ? { issueId, el } : null;
+  },
+  { flush: "pre" }
+);
+watch(
+  () => store.board,
+  (board, previous) => {
+    const last = focusedCard;
+    focusedCard = null;
+    if (!last || last.el.isConnected || !focusIsLost()) return;
+    if (board && findIssue(board, last.issueId) && focusCard(last.issueId)) return;
+    const before = previous ? findIssue(previous, last.issueId) : null;
+    focusNeighbour(
+      before ? { panelId: before.panel.id, index: before.panel.issues.findIndex((i) => sameId(i.id, last.issueId)) } : null
+    );
+  },
+  { flush: "post" }
+);
+
 // ------------------------------------------------------------------ issue actions
 /** After an Undo (toast button or Ctrl/⌘+Z) the card re-renders elsewhere: keep focus on it. */
 function refocusAfterUndo(issueId: string | null | undefined): void {
