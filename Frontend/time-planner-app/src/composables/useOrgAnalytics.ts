@@ -12,7 +12,7 @@
 import { computed, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from "vue";
 import { sessionBound, useAuthStore } from "@/stores/authStore";
 import { orgService } from "@/services/orgService";
-import { apiErrorMessage, isSessionChangedError } from "@/lib/apiErrors";
+import { apiErrorMessage, httpStatus, isSessionChangedError } from "@/lib/apiErrors";
 import { isoWeekYearsOfCalendarYears, type AnalyticsSelection } from "@/lib/analyticsBuckets";
 import { dateKeyParts, todayKey } from "@/lib/datetime";
 import { orgSnapshot } from "@/lib/orgAnalytics";
@@ -33,6 +33,38 @@ export interface OrgAnalyticsOptions {
 
 const targetKey = (orgId: string, memberId: string | null) => `${orgId.toLowerCase()}|${memberId?.toLowerCase() ?? ""}`;
 
+/**
+ * Calendar years with org tasks, in the ORG's zone (members: their own), newest first, for the
+ * year picker (+ the ISO week-years they can contain). Starts with the device's current year.
+ */
+export function useOrgAnalyticsYears(orgIdSource: MaybeRefOrGetter<string>) {
+  const years = ref<number[]>([dateKeyParts(todayKey()).year]);
+  const isoYears = computed(() => isoWeekYearsOfCalendarYears(years.value));
+  let request = 0;
+
+  async function load(orgId: string): Promise<void> {
+    const mine = ++request;
+    try {
+      const list = await sessionBound(() => orgService.getAnalyticsYears(orgId));
+      if (mine !== request) return;
+      years.value = list.length > 0 ? list : [dateKeyParts(todayKey()).year];
+    } catch (e) {
+      if (mine !== request || isSessionChangedError(e)) return;
+      console.error("Failed to fetch organization analytics years:", e);
+    }
+  }
+
+  watch(
+    () => toValue(orgIdSource),
+    (orgId) => {
+      if (orgId) void load(orgId);
+    },
+    { immediate: true }
+  );
+
+  return { years, isoYears };
+}
+
 export function useOrgAnalytics(options: OrgAnalyticsOptions) {
   const auth = useAuthStore();
 
@@ -42,24 +74,9 @@ export function useOrgAnalytics(options: OrgAnalyticsOptions) {
   const loadedTarget = ref<string | null>(null);
   const pending = ref(0);
   const error = ref<string | null>(null);
+  /** HTTP status of the last failure (404: never a member of this org; 403: not allowed). */
+  const errorStatus = ref<number | null>(null);
   let latestRequest = 0;
-
-  // Calendar years with org tasks, in the ORG's zone (members: their own), newest first.
-  const years = ref<number[]>([dateKeyParts(todayKey()).year]);
-  const isoYears = computed(() => isoWeekYearsOfCalendarYears(years.value));
-  let yearsRequest = 0;
-
-  async function loadYears(orgId: string): Promise<void> {
-    const request = ++yearsRequest;
-    try {
-      const list = await sessionBound(() => orgService.getAnalyticsYears(orgId));
-      if (request !== yearsRequest) return;
-      years.value = list.length > 0 ? list : [dateKeyParts(todayKey()).year];
-    } catch (e) {
-      if (request !== yearsRequest || isSessionChangedError(e)) return;
-      console.error("Failed to fetch organization analytics years:", e);
-    }
-  }
 
   async function load(): Promise<void> {
     if (!(toValue(options.enabled) ?? true)) return;
@@ -77,6 +94,7 @@ export function useOrgAnalytics(options: OrgAnalyticsOptions) {
       loadedSelection.value = null;
       loadedTarget.value = target;
       error.value = null;
+      errorStatus.value = null;
     }
 
     pending.value += 1;
@@ -88,10 +106,12 @@ export function useOrgAnalytics(options: OrgAnalyticsOptions) {
       result.value = next;
       loadedSelection.value = selection;
       error.value = null;
+      errorStatus.value = null;
     } catch (e) {
       if (request !== latestRequest || isSessionChangedError(e) || loadedTarget.value !== target) return;
       console.error("Failed to fetch organization analytics:", e);
       error.value = apiErrorMessage(e, ANALYTICS_LOAD_ERROR);
+      errorStatus.value = httpStatus(e);
     } finally {
       pending.value -= 1;
     }
@@ -102,14 +122,6 @@ export function useOrgAnalytics(options: OrgAnalyticsOptions) {
     () => void load(),
     { immediate: true, deep: true }
   );
-  watch(
-    () => toValue(options.orgId),
-    (orgId) => {
-      if (orgId) void loadYears(orgId);
-    },
-    { immediate: true }
-  );
-
   const snapshot = computed(() =>
     result.value && loadedSelection.value ? orgSnapshot(result.value.dto, loadedSelection.value) : null
   );
@@ -125,8 +137,7 @@ export function useOrgAnalytics(options: OrgAnalyticsOptions) {
     /** A refetch is running while previous data is on screen. */
     isRefetching: computed(() => pending.value > 0 && !!result.value),
     error,
+    errorStatus,
     refetch: load,
-    years,
-    isoYears,
   };
 }

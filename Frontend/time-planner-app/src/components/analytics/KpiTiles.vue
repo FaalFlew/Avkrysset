@@ -6,6 +6,8 @@
  *   snapshot: AnalyticsSnapshot | null — data for the range (null while loading)
  *   scopeLabel: string — short range label for the "Total time" sub line ("Jan – Dec 2026")
  *   loading?: boolean — render skeleton tiles
+ *   items?: KpiTile[] — show these tiles instead of the four above (organization analytics:
+ *     total, assigned hours, tasks, members with time)
  */
 import { computed } from "vue";
 import { UiSkeleton } from "@/components/ui";
@@ -14,29 +16,22 @@ import { monthNames } from "@/lib/datetime";
 import { analyticsBuckets } from "@/lib/analyticsBuckets";
 import type { AnalyticsSnapshot } from "@/composables/useStats";
 import { periodCount, periodNoun } from "./format";
+import type { KpiTile } from "./types";
 
 const props = withDefaults(
   defineProps<{
     snapshot: AnalyticsSnapshot | null;
     scopeLabel: string;
     loading?: boolean;
+    items?: KpiTile[] | null;
   }>(),
-  { loading: false }
+  { loading: false, items: null }
 );
 
-interface Tile {
-  id: string;
-  label: string;
-  value: string;
-  sub: string;
-  /** Category color shown as a dot before the value. */
-  dot?: string | null;
-  /** Long values (names) use a smaller size and truncate. */
-  text?: boolean;
-  title?: string;
-}
+type Tile = KpiTile;
 
 const tiles = computed<Tile[]>(() => {
+  if (props.items) return props.items;
   const s = props.snapshot;
   if (!s) return [];
   const view = s.selection.view;
