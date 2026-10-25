@@ -34,6 +34,7 @@ const columns = computed(() => `repeat(${primaryItems.value.length + 1}, 1fr)`);
           type="button"
           class="tab"
           :class="{ 'is-current': moreIsCurrent }"
+          :aria-current="moreIsCurrent ? 'page' : undefined"
           aria-haspopup="dialog"
           :aria-expanded="moreSheetOpen"
           @click="moreSheetOpen = true"

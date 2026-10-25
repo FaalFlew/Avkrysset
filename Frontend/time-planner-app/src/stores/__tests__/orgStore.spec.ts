@@ -1,14 +1,16 @@
 /**
  * orgStore: answers of an earlier session never land in the next one (a cold server answering
- * after logout / a new login), membership checks decide what an org URL shows, and a 403 re-check
- * updates my role or drops the org. The services are mocked; no network.
+ * after logout / a new login), membership checks decide what an org URL shows, and a 403 (or a 404
+ * "Organization not found.") re-check updates my role or drops the org. The services are mocked;
+ * no network.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import type { Membership, Organization } from "@/types/org";
-import type { ForbiddenInfo } from "@/services/apiService";
+import type { ForbiddenInfo, OrganizationNotFoundInfo } from "@/services/apiService";
 
 let forbiddenListener: ((info: ForbiddenInfo) => void) | null = null;
+let notFoundListener: ((info: OrganizationNotFoundInfo) => void) | null = null;
 vi.mock("@/services/apiService", () => ({
   default: {},
   abortSessionRequests: vi.fn(),
@@ -16,6 +18,12 @@ vi.mock("@/services/apiService", () => ({
     forbiddenListener = listener;
     return () => {
       forbiddenListener = null;
+    };
+  }),
+  onOrganizationNotFound: vi.fn((listener: (info: OrganizationNotFoundInfo) => void) => {
+    notFoundListener = listener;
+    return () => {
+      notFoundListener = null;
     };
   }),
 }));
@@ -27,6 +35,7 @@ vi.mock("@/services/orgService", () => ({
     getMyMembership: vi.fn(),
     getOrganization: vi.fn(),
     createOrganization: vi.fn(),
+    leaveOrganization: vi.fn(),
   },
 }));
 
@@ -169,6 +178,21 @@ describe("org list", () => {
   });
 });
 
+describe("leave", () => {
+  it("counts 'already not a member' (404: double click, another tab) as left; other errors still fail", async () => {
+    const store = useOrgStore();
+    signIn("a");
+    store.orgs = [org(ACME, "Acme", "Member"), org("b-org", "Beta", "Member")];
+    api.leaveOrganization.mockRejectedValueOnce(httpError(404));
+    await store.leave(ACME);
+    expect(store.orgs.map((o) => o.name)).toEqual(["Beta"]);
+
+    api.leaveOrganization.mockRejectedValueOnce(httpError(503));
+    await expect(store.leave("b-org")).rejects.toMatchObject({ response: { status: 503 } });
+    expect(store.orgs.map((o) => o.name)).toEqual(["Beta"]);
+  });
+});
+
 describe("ensureMembership", () => {
   beforeEach(() => {
     signIn("a");
@@ -235,6 +259,31 @@ describe("403 re-check", () => {
     await flush();
     expect(store.orgById(ACME)).toBeUndefined();
     expect(lost).toEqual([ACME]);
+    unsubscribe();
+    stop();
+  });
+
+  it("also runs after a 404 'Organization not found.' (a removed member never gets a 403)", async () => {
+    const store = useOrgStore();
+    const stop = setupOrgStoreSubscribers();
+    api.getMyOrganizations.mockResolvedValue([org(ACME, "Acme", "Member")]);
+    signIn("a");
+    await flush();
+    const lost: string[] = [];
+    const unsubscribe = onMembershipLost((id) => lost.push(id));
+
+    // Removed meanwhile: the schedule answers 404 "Organization not found.", so does the re-check.
+    api.getMyMembership.mockRejectedValue(httpError(404));
+    notFoundListener?.({ url: `/organizations/${ACME}/tasks?from=x`, organizationId: ACME });
+    await flush();
+    expect(store.orgById(ACME)).toBeUndefined();
+    expect(lost).toEqual([ACME]);
+    expect(api.getMyMembership).toHaveBeenCalledTimes(1);
+
+    // The re-check's own 404 (reported once the org is gone) never starts another one.
+    notFoundListener?.({ url: `/organizations/${ACME}/members/me`, organizationId: ACME });
+    await flush();
+    expect(api.getMyMembership).toHaveBeenCalledTimes(1);
     unsubscribe();
     stop();
   });

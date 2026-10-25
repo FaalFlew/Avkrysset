@@ -1336,8 +1336,25 @@ export function formatDuration(hours: number): string {
 }
 
 /**
+ * Whole calendar months from `b` to `a`, truncated toward zero: Oct 3 → Dec 3 is 2, Oct 3 →
+ * Dec 2 is 1, Oct 3 → Sep 4 is 0. A month end clamped to a shorter month counts as reached
+ * (Jan 31 → Feb 28 is 1).
+ */
+function wholeCalendarMonths(a: DateKey, b: DateKey): number {
+  const pa = dateKeyParts(a);
+  const pb = dateKeyParts(b);
+  let months = (pa.year - pb.year) * 12 + (pa.monthIndex - pb.monthIndex);
+  // DateKeys compare as strings.
+  if (months > 0 && addMonths(b, months) > a) months -= 1;
+  else if (months < 0 && addMonths(b, months) < a) months += 1;
+  return months;
+}
+
+/**
  * Locale-aware relative time to `value` from `from` (default now): `"in 20 minutes"`,
- * `"5 minutes ago"`, `"now"`, `"in 3 hours"`, `"tomorrow"`.
+ * `"5 minutes ago"`, `"now"`, `"in 3 hours"`, `"tomorrow"`, `"in 12 days"`; from one whole
+ * calendar month on, months (`"3 months ago"`, `"in 1 month"`), and from twelve on, years
+ * (`"1 year ago"`). Days and months are calendar days/months in the active zone.
  */
 export function formatRelativeToNow(value: InstantInput, from: InstantInput = now()): string {
   const rtf = new Intl.RelativeTimeFormat(DISPLAY_LOCALE, { numeric: "auto" });
@@ -1346,8 +1363,12 @@ export function formatRelativeToNow(value: InstantInput, from: InstantInput = no
   if (abs < 1) return rtf.format(0, "second");
   if (abs < 60) return rtf.format(Math.round(minutes), "minute");
   if (abs < 24 * 60) return rtf.format(Math.round(minutes / 60), "hour");
-  return rtf.format(
-    diffCalendarDays(toDateKey(value), toDateKey(from)),
-    "day"
-  );
+  const valueKey = toDateKey(value);
+  const fromKey = toDateKey(from);
+  const months = wholeCalendarMonths(valueKey, fromKey);
+  if (months === 0) return rtf.format(diffCalendarDays(valueKey, fromKey), "day");
+  // "1 month ago" rather than "last month" (which reads as the calendar month).
+  const counted = new Intl.RelativeTimeFormat(DISPLAY_LOCALE, { numeric: "always" });
+  if (Math.abs(months) < 12) return counted.format(months, "month");
+  return counted.format(Math.trunc(months / 12), "year");
 }

@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TimePlanner.API.Data;
 using TimePlanner.API.Exceptions;
+using TimePlanner.API.Features.Queries.Tasks;
 using TimePlanner.API.Models.Organization;
 using TimePlanner.API.Services;
 using TimePlanner.API.Utilities;
@@ -60,6 +61,11 @@ public class RemoveMemberCommandHandler : IRequestHandler<RemoveMemberCommand>
         // This is the "soft leave" part. The membership is marked as removed.
         membershipToRemove.Status = MembershipStatus.Removed;
 
+        // For the real-time events after the save: deleted tasks (with their assignees) and shared tasks that only lose
+        // this member.
+        var deletedTasks = new List<(Guid TaskId, List<Guid> AssigneeIds)>();
+        var sharedTasks = new List<(Guid TaskId, List<Guid> PreviousAssigneeIds)>();
+
         if (request.HardDeleteTasks)
         {
             // 1. Find all task assignments for the user being removed within this organization.
@@ -74,16 +80,20 @@ public class RemoveMemberCommandHandler : IRequestHandler<RemoveMemberCommand>
 
             foreach (var assignment in userAssignments)
             {
+                var assigneeIds = assignment.TaskItem.Assignments.Select(a => a.AssigneeId).ToList();
+
                 // If the user being removed is the ONLY assignee on this task...
                 if (assignment.TaskItem.Assignments.Count == 1)
                 {
                     // ...then we delete the entire task.
                     tasksToDelete.Add(assignment.TaskItem);
+                    deletedTasks.Add((assignment.TaskItemId, assigneeIds));
                 }
                 else
                 {
                     // ...otherwise, we only remove this user's assignment from the task.
                     assignmentsToRemove.Add(assignment);
+                    sharedTasks.Add((assignment.TaskItemId, assigneeIds));
                 }
             }
 
@@ -98,7 +108,27 @@ public class RemoveMemberCommandHandler : IRequestHandler<RemoveMemberCommand>
         }
 
         await _context.SaveChangesAsync(cancellationToken);
-        await _notificationService.MemberRemoved(request.OrganizationId, request.UserId);
 
+        foreach (var (taskId, assigneeIds) in deletedTasks)
+        {
+            await _notificationService.TaskDeleted(request.OrganizationId, taskId, assigneeIds);
+        }
+
+        if (sharedTasks.Count > 0)
+        {
+            var sharedIds = sharedTasks.Select(t => t.TaskId).ToList();
+            var updated = (await _context.Tasks.AsNoTracking()
+                    .Where(t => sharedIds.Contains(t.Id))
+                    .Select(TaskProjections.ToDto)
+                    .ToListAsync(cancellationToken))
+                .ToDictionary(t => t.Id);
+            foreach (var (taskId, previousAssigneeIds) in sharedTasks)
+            {
+                await _notificationService.TaskUpdated(request.OrganizationId, updated[taskId], previousAssigneeIds);
+            }
+        }
+
+        // Last: it also takes the member's connections out of the organization's groups.
+        await _notificationService.MemberRemoved(request.OrganizationId, request.UserId, tasksDeleted: request.HardDeleteTasks);
     }
 }
