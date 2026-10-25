@@ -470,6 +470,28 @@ describe("me", () => {
     expect(orgStore.roleIn(ACME)).toBe("Admin");
   });
 
+  it("joins and leaves keep the member list of the schedule filter and assignee pickers current", async () => {
+    const { orgStore } = await start();
+    orgApi.getSelectableMembers.mockResolvedValueOnce([{ userId: KARI, userEmail: "kari@x.test", displayName: "Kari" }]);
+    await orgStore.selectableMembers(ACME.toUpperCase()); // cached under the route's spelling
+    const cached = () => (orgStore.selectable[ACME.toUpperCase()] ?? []).map((m) => m.displayName);
+
+    last().emit("MemberJoined", {
+      membershipId: "m-ada",
+      organizationId: ACME,
+      organizationName: "Acme",
+      userId: ADA,
+      userEmail: "ada@x.test",
+      displayName: "Ada",
+      role: "Member",
+      status: "Active",
+      statusMessage: null,
+    });
+    expect(cached()).toEqual(["Kari", "Ada"]);
+    last().emit("MemberLeft", { organizationId: ACME, leftUserId: KARI });
+    expect(cached()).toEqual(["Ada"]);
+  });
+
   it("promoted: my role and the codes follow, and the schedule is asked again", async () => {
     const { orgStore, schedule } = await start({ role: "Member" });
     await schedule.load(ACME, WEEK, null);

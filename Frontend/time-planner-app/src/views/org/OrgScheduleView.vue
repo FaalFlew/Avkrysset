@@ -81,7 +81,16 @@ onBeforeUnmount(() => {
 
 // ------------------------------------------------------------------ member filter (Owner/Admin)
 const canFilter = computed(() => perms.allowed("schedule.viewAll"));
-const members = ref<SelectableMember[]>([]);
+/**
+ * The org's active members, straight from orgStore's cache, so joins and leaves (live events,
+ * 3G) show at once. Empty while not loaded, or when loading failed (no filter then; the schedule
+ * still shows everyone).
+ */
+const members = computed<SelectableMember[]>(() => {
+  if (!canFilter.value) return [];
+  const key = Object.keys(orgStore.selectable).find((k) => k.toLowerCase() === orgId.toLowerCase());
+  return key ? (orgStore.selectable[key] ?? []) : [];
+});
 /** Kept across visits to this org's schedule (the store remembers the last filter). */
 const memberFilter = ref<string>(store.orgId?.toLowerCase() === orgId.toLowerCase() ? (store.memberId ?? EVERYONE) : EVERYONE);
 
@@ -90,21 +99,18 @@ watch(
   (allowed) => {
     if (!allowed) {
       memberFilter.value = EVERYONE;
-      members.value = [];
       return;
     }
-    orgStore
-      .selectableMembers(orgId)
-      .then((list) => {
-        members.value = list;
-        // The member left meanwhile: show everyone.
-        if (memberFilter.value && !list.some((m) => m.userId.toLowerCase() === memberFilter.value.toLowerCase())) {
-          memberFilter.value = EVERYONE;
-        }
-      })
-      .catch(() => {
-        members.value = []; // no filter then; the schedule still shows everyone
-      });
+    orgStore.selectableMembers(orgId).catch(() => undefined);
+  },
+  { immediate: true }
+);
+// The member shown left (now, or before the list loaded): show everyone.
+watch(
+  members,
+  (list) => {
+    const shown = memberFilter.value.toLowerCase();
+    if (shown && list.length > 0 && !list.some((m) => m.userId.toLowerCase() === shown)) memberFilter.value = EVERYONE;
   },
   { immediate: true }
 );

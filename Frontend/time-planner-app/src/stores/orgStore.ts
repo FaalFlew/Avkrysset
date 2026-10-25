@@ -421,7 +421,9 @@ export const useOrgStore = defineStore("orgs", {
         localChanges += 1; // a list request in flight predates this
         this.orgs = [...orgs];
       }
-      const orgId = event.type === "MyInvitationsChanged" ? null : event.organizationId;
+      const eventOrg = event.type === "MyInvitationsChanged" ? null : event.organizationId;
+      // Cached under the id the page asked with (the route's spelling).
+      const orgId = eventOrg ? Object.keys(this.selectable).find((key) => sameId(key, eventOrg)) : undefined;
       const cached = orgId ? this.selectable[orgId] : undefined;
       if (!orgId || !cached) return;
       let next = cached;
