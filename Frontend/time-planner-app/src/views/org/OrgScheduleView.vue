@@ -38,6 +38,7 @@ import { useOrgStore } from "@/stores/orgStore";
 import { useClipboardStore } from "@/stores/clipboardStore";
 import { displayTitle } from "@/lib/plannerFormat";
 import { getActiveTimeZone, toDateKey, weekRange, zoneDiffersFromActive, type DateKey } from "@/lib/datetime";
+import { currentZoneName } from "@/lib/zoneNames";
 import { isMutationSlow } from "@/services/slowRequests";
 import type { SelectableMember } from "@/types/org";
 
@@ -193,7 +194,7 @@ const emptyHint = computed(() => {
 const zoneNote = computed(() => {
   const o = org.value;
   if (!o || !zoneDiffersFromActive(o.timeZoneId, range.value)) return "";
-  return `Times are in your time zone (${getActiveTimeZone()}). ${o.name} uses ${o.timeZoneId}.`;
+  return `Times are in your time zone (${currentZoneName(getActiveTimeZone())}). ${o.name} uses ${currentZoneName(o.timeZoneId)}.`;
 });
 
 // ------------------------------------------------------------------ navigation

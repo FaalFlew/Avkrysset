@@ -42,6 +42,7 @@ import {
 } from "@/lib/datetime";
 import { displayTitle } from "@/lib/plannerFormat";
 import { isModKey } from "@/lib/platform";
+import { currentZoneName } from "@/lib/zoneNames";
 import type { Task } from "@/types";
 import type { Issue, Organization, SelectableMember } from "@/types/org";
 
@@ -137,14 +138,14 @@ const startHint = computed(() => {
   return "";
 });
 
-const myZoneLabel = computed(() => formatZoneLabel(getActiveTimeZone(), startInstant.value ?? undefined));
+const myZoneLabel = computed(() => formatZoneLabel(currentZoneName(getActiveTimeZone()), startInstant.value ?? undefined));
 /** "That's 03:00 for Acme (America/New_York)." when the org's clock shows another time. */
 const orgTimeNote = computed(() => {
   const org = props.org;
   const start = startInstant.value;
   if (!org || !start || !endInstant.value) return "";
   if (!zoneDiffersFromActive(org.timeZoneId, { start, end: endInstant.value })) return "";
-  return `That's ${formatTimeInZone(start, org.timeZoneId)} for ${org.name} (${org.timeZoneId}).`;
+  return `That's ${formatTimeInZone(start, org.timeZoneId)} for ${org.name} (${currentZoneName(org.timeZoneId)}).`;
 });
 
 function validate(): boolean {

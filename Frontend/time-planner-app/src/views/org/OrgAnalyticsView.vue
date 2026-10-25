@@ -26,6 +26,7 @@ import { useAnalyticsSelection } from "@/composables/useAnalyticsSelection";
 import { useOrgAnalytics, useOrgAnalyticsYears } from "@/composables/useOrgAnalytics";
 import { memberTimeRows } from "@/lib/orgAnalytics";
 import { formatCount, formatHours, pluralize } from "@/lib/format";
+import { currentZoneName } from "@/lib/zoneNames";
 
 const route = useRoute();
 const router = useRouter();
@@ -76,7 +77,7 @@ const scopeLabel = computed(() => selectionShortLabel(shownSelection.value));
 const memberResult = computed(() => (result.value?.kind === "member" ? result.value.dto : null));
 const orgResult = computed(() => (result.value?.kind === "org" ? result.value.dto : null));
 
-const zoneText = computed(() => result.value?.dto.timeZoneLabel || org.value?.timeZoneId || "");
+const zoneText = computed(() => result.value?.dto.timeZoneLabel || (org.value ? currentZoneName(org.value.timeZoneId) : ""));
 const subtitle = computed(() => (zoneText.value ? `In ${orgName.value}'s time zone · ${zoneText.value}` : undefined));
 
 const memberName = computed(() => memberResult.value?.displayName ?? "");

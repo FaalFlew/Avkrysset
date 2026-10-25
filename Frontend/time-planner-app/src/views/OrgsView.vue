@@ -23,6 +23,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { apiErrorMessage, httpStatus, isSessionChangedError } from "@/lib/apiErrors";
 import { isCompleteJoinCode, JOIN_CODE_LENGTH, normalizeJoinCode } from "@/lib/joinCode";
 import { formatRelativeToNow, formatZoneLabel, getActiveTimeZone } from "@/lib/datetime";
+import { currentZoneName } from "@/lib/zoneNames";
 import type { Invitation } from "@/types/org";
 
 const NAME_MAX = 150;
@@ -124,7 +125,7 @@ const createOpen = ref(false);
 const createName = ref("");
 const createError = ref("");
 const creating = ref(false);
-const deviceZone = computed(() => formatZoneLabel(getActiveTimeZone()));
+const deviceZone = computed(() => formatZoneLabel(currentZoneName(getActiveTimeZone())));
 
 function openCreate(): void {
   createName.value = "";
@@ -294,7 +295,7 @@ async function submitJoin(): Promise<void> {
             <OrgMonogram :name="org.name" :color="org.color" size="lg" />
             <span class="org-card__text">
               <span class="org-card__name">{{ org.name }}</span>
-              <span class="org-card__meta">{{ formatZoneLabel(org.timeZoneId) }}</span>
+              <span class="org-card__meta">{{ formatZoneLabel(currentZoneName(org.timeZoneId)) }}</span>
             </span>
             <UiBadge v-if="org.myRole" :tone="org.myRole === 'Member' ? 'neutral' : 'accent'">{{ org.myRole }}</UiBadge>
             <ChevronRight :size="16" class="org-card__chevron" aria-hidden="true" />
