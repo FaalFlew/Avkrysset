@@ -64,9 +64,11 @@ calendar filtered by project (one calendar catches double-bookings across projec
 
 ### 7. Small pre-existing issues found during reviews — SMALL
 - Creating a category with a duplicate name returns 500 instead of a readable 409/400 (unique index violation).
-- `CreateTask` / `UpdateTask` verify that the category belongs to the user but not the `TemplateId`: a user can reference another
+- ~~`CreateTask` / `UpdateTask` verify that the category belongs to the user but not the `TemplateId`: a user can reference another
   user's template id, whose title then appears in their own analytics/report template breakdown (small info leak). Validate
-  template ownership (the frontend only sends the user's own template ids since the copy/paste work).
+  template ownership (the frontend only sends the user's own template ids since the copy/paste work).~~ — DONE in
+  `feature/org-api` (42f2363, 2026-10-25): 400 unless the template is the user's own (a template they deleted still counts);
+  `UpdateTask` only checks a changed template.
 - The API logs "Confirmation email sent" even when no Postmark token is configured (nothing is sent; misleading log).
 - The CSV formula-injection guard doesn't treat a leading `\r` as dangerous (client and server).
 - Report CSVs requested without `locale` fall back to invariant labels ("2026 January – 2026 December"); the app always sends
@@ -82,6 +84,18 @@ calendar filtered by project (one calendar catches double-bookings across projec
 - Per-IP rate limits depend on the client IP reaching the app; on Azure configure forwarded headers so users don't share a bucket.
 - Access-token lifetime is hard-coded (15 min in `TokenService.cs`) and JWT `ClockSkew` is the 5-minute default, so expired tokens
   are accepted for up to 5 extra minutes — make the lifetime configurable and use a small ClockSkew (e.g. 30 s).
+
+### 9. Organizations — leftovers from Phase 3 reviews — SMALL
+- Rare races (end state correct, but noisy): parallel rejoin/leave both succeed and send the event twice; accepting an invitation
+  while the same new user joins by code can still return 500.
+- Same-tab session expiry redirects to plain `/login?sessionExpired=true` (`apiService`), so the way back to the page is lost on
+  every signed-in page (the other-tab case keeps it since Phase 3).
+- Activity feed is derived (Q-B): no entries for role changes, invitations or deletes, and only a task's latest update. An
+  append-only `OrganizationActivities` table would fix it (fits with Phase 4 exports).
+- Board: the panel-delete confirm counts only visible issues (the server also deletes converted ones; their tasks stay); a member
+  opening a scheduled issue reads "Change it there." though members usually can't edit that task.
+- Hosting: the SignalR connection registry is in memory (one App Service instance); scaling out needs Azure SignalR Service or a
+  backplane.
 
 ## Housekeeping
 - Move secrets from the deployed `appsettings.Secrets.json` to Azure App Settings (long-term, cleaner).

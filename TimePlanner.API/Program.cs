@@ -105,6 +105,23 @@ try
             ValidAudience = jwtSettings["Audience"],
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey!))
         };
+
+        // Browsers can't set headers on WebSocket/SSE requests, so the SignalR client sends the access token as
+        // ?access_token=. Accept it ONLY for hub paths; every other endpoint still needs the Authorization header.
+        // Request logging logs the path without the query string, so the token stays out of the logs.
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                if (!string.IsNullOrEmpty(accessToken) && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                {
+                    context.Token = accessToken;
+                }
+
+                return Task.CompletedTask;
+            }
+        };
     });
 
     // CUSTOM SERVICES
@@ -114,6 +131,8 @@ try
     builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
     builder.Services.AddScoped<ITokenService, TokenService>();
     builder.Services.AddScoped<IOrganizationNotificationService, SignalROrganizationNotifier>();
+    // Hub connections per user (in memory: assumes a single API instance; scaling out needs Azure SignalR Service).
+    builder.Services.AddSingleton<TimePlanner.API.Hubs.HubConnectionRegistry>();
 
     // ANALYTICS REPORTS (PDF/CSV): fonts are registered on first use (or by the warm-up below).
     builder.Services.AddScoped<ReportModelBuilder>();
@@ -262,7 +281,7 @@ try
 
     // 6. Map Endpoints
     app.MapControllers();
-    app.MapHub<TimePlanner.API.Hubs.OrganizationHub>("/hubs/organization");
+    app.MapHub<TimePlanner.API.Hubs.OrganizationHub>(TimePlanner.API.Hubs.OrganizationHub.Path);
 
     ReportWarmUp.Schedule(app);
 

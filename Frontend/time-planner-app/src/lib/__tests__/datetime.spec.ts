@@ -499,6 +499,31 @@ describe("formatting", () => {
     expect(past).toMatch(/20/);
     expect(future).not.toBe(past);
   });
+
+  it("switches from days to months at one whole calendar month, and to years at twelve", () => {
+    const auto = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+    const counted = new Intl.RelativeTimeFormat(undefined, { numeric: "always" });
+    const noon = (day: string) => combineDateAndTime(day, "12:00");
+    const from = noon("2026-10-25");
+    const rel = (day: string, at = from) => formatRelativeToNow(noon(day), at);
+
+    // Under a month: unchanged (calendar days in the active zone).
+    expect(formatRelativeToNow(combineDateAndTime("2026-10-25", "07:00"), from)).toBe(auto.format(-5, "hour"));
+    expect(rel("2026-10-26")).toBe(auto.format(1, "day"));
+    expect(rel("2026-09-26")).toBe(auto.format(-29, "day"));
+    expect(rel("2026-11-24")).toBe(auto.format(30, "day"));
+    // A whole calendar month and more: months.
+    expect(rel("2026-09-25")).toBe(counted.format(-1, "month"));
+    expect(rel("2026-11-25")).toBe(counted.format(1, "month"));
+    expect(rel("2025-10-26")).toBe(counted.format(-11, "month"));
+    // Twelve months and more: whole years ("497 days ago" before).
+    expect(rel("2025-10-25")).toBe(counted.format(-1, "year"));
+    expect(rel("2025-06-15")).toBe(counted.format(-1, "year"));
+    expect(rel("2023-01-01")).toBe(counted.format(-3, "year"));
+    // A month end clamped to a shorter month counts as a whole month.
+    expect(rel("2026-02-28", noon("2026-03-31"))).toBe(counted.format(-1, "month"));
+    expect(rel("2026-02-28", noon("2026-01-31"))).toBe(counted.format(1, "month"));
+  });
 });
 
 describe(`formatDateTime (${TEST_ZONE})`, () => {

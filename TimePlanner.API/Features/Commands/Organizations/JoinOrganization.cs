@@ -7,6 +7,7 @@ using TimePlanner.API.Exceptions;
 using TimePlanner.API.Features.Queries.Organizations;
 using TimePlanner.API.Models.Organization;
 using TimePlanner.API.Services;
+using TimePlanner.API.Utilities;
 
 namespace TimePlanner.API.Features.Commands.Organizations;
 
@@ -83,7 +84,7 @@ public class JoinOrganizationCommandHandler : IRequestHandler<JoinOrganizationCo
         {
             if (membership.Status == MembershipStatus.Active)
             {
-                throw new ConflictException("You are already an active member of this organization.");
+                throw AlreadyActive();
             }
 
             // Someone who left or was removed rejoins with the role of the code they used.
@@ -102,7 +103,15 @@ public class JoinOrganizationCommandHandler : IRequestHandler<JoinOrganizationCo
                 Status = MembershipStatus.Active
             };
             _context.OrganizationMemberships.Add(membership);
-            await _context.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (DbErrors.IsUniqueViolation(ex))
+            {
+                // The (organization, user) index: the same user joined at the same moment (double click, two tabs).
+                throw AlreadyActive();
+            }
             _logger.LogInformation("User {UserId} successfully joined Organization {OrganizationId} as {Role}.", userId, organization.Id, assignedRole);
         }
 
@@ -113,4 +122,6 @@ public class JoinOrganizationCommandHandler : IRequestHandler<JoinOrganizationCo
 
         return membershipDto;
     }
+
+    private static ConflictException AlreadyActive() => new("You are already an active member of this organization.");
 }

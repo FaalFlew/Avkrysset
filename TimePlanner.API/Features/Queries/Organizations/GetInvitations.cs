@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TimePlanner.API.Data;
 using TimePlanner.API.DTOs.Organizations;
+using TimePlanner.API.Features.Commands.Organizations;
 using TimePlanner.API.Models.Organization;
 using TimePlanner.API.Services;
 using TimePlanner.API.Utilities;
@@ -99,9 +100,7 @@ public class GetInvitationPreviewQueryHandler : IRequestHandler<GetInvitationPre
 
     public async Task<InvitationPreviewDto> Handle(GetInvitationPreviewQuery request, CancellationToken cancellationToken)
     {
-        var invitation = await _context.OrganizationInvitations
-            .AsNoTracking()
-            .Where(i => i.Token == request.Token)
+        var invitation = await InvitationKey.WithToken(_context.OrganizationInvitations.AsNoTracking(), request.Token)
             .Select(i => new
             {
                 i.OrganizationId,

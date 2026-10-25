@@ -51,14 +51,9 @@ public class AcceptInvitationCommandHandler : IRequestHandler<AcceptInvitationCo
             _context.ChangeTracker.Clear();
             await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
-            var pendingInvitation = await _context.OrganizationInvitations
-                .SingleAsync(i => i.Id == invitation.Id, cancellationToken);
-            if (pendingInvitation.Status != InvitationStatus.Pending)
-            {
-                throw InvitationProjections.AlreadyAnswered(pendingInvitation.Status); // answered meanwhile
-            }
-
-            pendingInvitation.Status = InvitationStatus.Accepted;
+            // 409 when it was answered meanwhile (also by a second accept sent at the same moment).
+            await DeclineInvitationCommandHandler.AnswerAsync(
+                _context, invitation.Id, InvitationStatus.Accepted, currentUser.Id, cancellationToken);
 
             var membership = await _context.OrganizationMemberships
                 .FirstOrDefaultAsync(m => m.OrganizationId == invitation.OrganizationId && m.UserId == currentUser.Id, cancellationToken);
@@ -100,6 +95,9 @@ public class AcceptInvitationCommandHandler : IRequestHandler<AcceptInvitationCo
         {
             await _notificationService.MemberJoined(invitation.OrganizationId, membershipDto);
         }
+
+        await _notificationService.InvitationsChanged(invitation.OrganizationId);
+        await _notificationService.MyInvitationsChanged(invitation.InvitedUserEmail);
 
         return membershipDto;
     }

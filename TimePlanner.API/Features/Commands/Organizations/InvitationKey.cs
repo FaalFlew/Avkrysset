@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using TimePlanner.API.Models.Organization;
 
 namespace TimePlanner.API.Features.Commands.Organizations;
@@ -24,10 +25,21 @@ public sealed record InvitationKey
     {
         if (Token is { } token)
         {
-            return invitations.Where(i => i.Token == token);
+            return WithToken(invitations, token);
         }
 
         var id = Id!.Value;
         return invitations.Where(i => i.Id == id);
     }
+
+    /// <summary>
+    /// The invitation whose token is exactly <paramref name="token"/>. The column uses the database's case-insensitive
+    /// collation, so a plain comparison would also accept the token with its letters' case changed (base64url is
+    /// case-sensitive: that is a different token). The first comparison seeks the unique index; the binary one
+    /// then checks the single row it found.
+    /// </summary>
+    public static IQueryable<OrganizationInvitation> WithToken(IQueryable<OrganizationInvitation> invitations, string token) =>
+        invitations.Where(i => i.Token == token && EF.Functions.Collate(i.Token, BinaryCollation) == token);
+
+    private const string BinaryCollation = "Latin1_General_100_BIN2";
 }

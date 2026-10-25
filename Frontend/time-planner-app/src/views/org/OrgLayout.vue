@@ -6,14 +6,18 @@
  *   active   → <RouterView :key="orgId"> (each org gets fresh page state)
  *   missing  → toast "You're not a member of that organization" + replace('/orgs')
  *   error    → UiErrorState with Retry
+ *   signed out → nothing (skeleton): the session-end redirect (App.vue) is taking the page to the
+ *              login page with this URL as the way back; a toast or replace('/orgs') would cancel it
  * A cached membership renders at once and is re-checked in the background; a membership that
- * turns out to have ended (that re-check, or one after a 403) leaves the same way.
+ * turns out to have ended (that re-check, or one after a 403 / 404 "Organization not found.")
+ * leaves the same way.
  * Owns the document title on org pages: "{page} · {org} · Time Planner".
  */
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import UiErrorState from "@/components/ui/UiErrorState.vue";
 import UiSkeleton from "@/components/ui/UiSkeleton.vue";
+import { useAuthStore } from "@/stores/authStore";
 import { onMembershipLost, useOrgStore } from "@/stores/orgStore";
 import { useUIStore } from "@/stores/uiStore";
 import { decideOrgAccess, NOT_A_MEMBER_MESSAGE, ORGS_PATH, orgDocumentTitle } from "@/lib/orgAccess";
@@ -22,6 +26,7 @@ const SLOW_HINT_DELAY_MS = 3000;
 
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
 const orgStore = useOrgStore();
 const uiStore = useUIStore();
 
@@ -54,6 +59,12 @@ async function check(): Promise<void> {
   const id = orgId.value;
   if (!id) return;
   stopSlowHint();
+  // The session just ended underneath this page (it remounts on the auth change): wait for the
+  // login redirect instead of checking.
+  if (!authStore.isAuthenticated) {
+    state.value = "checking";
+    return;
+  }
   if (orgStore.orgById(id)?.myRole) {
     state.value = "active";
     retrying.value = false;
@@ -75,7 +86,8 @@ async function check(): Promise<void> {
   const decision = decideOrgAccess(result);
   if (decision.kind === "render") state.value = "active";
   else if (decision.kind === "error") state.value = "error";
-  else leave(decision.message);
+  else if (decision.kind === "redirect") leave(decision.message);
+  else state.value = "checking"; // "wait": signed out, the login redirect is on its way
 }
 
 function retry(): void {
