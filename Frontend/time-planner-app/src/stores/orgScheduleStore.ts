@@ -38,7 +38,7 @@ import {
   sameIdSet,
   summarizeOverlapWarnings,
 } from "@/lib/orgSchedule";
-import { fallbackCategoryId } from "@/lib/taskClipboard";
+import { ownCategoryId } from "@/lib/taskClipboard";
 import { readLastCategory } from "@/lib/lastCategory";
 import { apiErrorMessage, isBadRequest, isConflict, isForbidden, isNotFound, isSessionChangedError } from "@/lib/apiErrors";
 import { displayTitle, formatMoveAnnouncement } from "@/lib/plannerFormat";
@@ -217,9 +217,7 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
 
   /** A category of mine for a task created by me (org endpoints only take my own). */
   function ownCategoryFor(categoryId: string): string | null {
-    const taskStore = useTaskStore();
-    if (taskStore.categories.some((c) => c.id === categoryId)) return categoryId;
-    return fallbackCategoryId(taskStore.categories, readLastCategory());
+    return ownCategoryId(categoryId, useTaskStore().categories, readLastCategory());
   }
 
   // ------------------------------------------------------------------ changes

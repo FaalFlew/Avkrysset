@@ -83,14 +83,27 @@ export function fallbackCategoryId(
   return categories.find((c) => c.name === "Other")?.id ?? categories[0]?.id ?? null;
 }
 
+/**
+ * The category of a task I create from another one (paste, duplicate, Undo of a delete): its own
+ * category when it is one of mine, else the fallback above. The server only accepts my own
+ * categories when creating, and an org task may carry another admin's. Null without categories.
+ */
+export function ownCategoryId(
+  categoryId: string | null | undefined,
+  categories: readonly Pick<Category, "id" | "name">[],
+  lastCategoryId: string | null
+): string | null {
+  if (categoryId && categories.some((c) => c.id === categoryId)) return categoryId;
+  return fallbackCategoryId(categories, lastCategoryId);
+}
+
 /** The new (personal) task a paste/duplicate creates at `start`; null when there is no category. */
 export function newTaskFromCopy(
   copied: CopiedTask,
   start: UtcIsoString,
   context: { categories: readonly Pick<Category, "id" | "name">[]; lastCategoryId: string | null }
 ): NewTaskFromCopy | null {
-  const keep = copied.categoryId && context.categories.some((c) => c.id === copied.categoryId);
-  const categoryId = keep ? copied.categoryId : fallbackCategoryId(context.categories, context.lastCategoryId);
+  const categoryId = ownCategoryId(copied.categoryId, context.categories, context.lastCategoryId);
   if (!categoryId) return null;
   const task: NewTaskFromCopy = { title: copied.title, start, duration: copied.duration, categoryId };
   if (copied.templateId) task.templateId = copied.templateId;

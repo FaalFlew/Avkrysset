@@ -27,7 +27,14 @@ vi.mock("@/services/orgService", () => ({
   },
 }));
 vi.mock("@/services/apiDataService", () => ({
-  apiDataService: { getTasks: vi.fn(), getTasksForDay: vi.fn(), createTask: vi.fn(), getMyProfile: vi.fn() },
+  apiDataService: {
+    getTasks: vi.fn(),
+    getTasksForDay: vi.fn(),
+    createTask: vi.fn(),
+    getMyProfile: vi.fn(),
+    deleteOrganizationTask: vi.fn(),
+    createOrganizationTask: vi.fn(),
+  },
 }));
 vi.mock("@/services/authService", () => ({ authService: { revokeRefreshToken: vi.fn() } }));
 
@@ -175,6 +182,13 @@ beforeEach(() => {
     id: "personal-copy",
     categoryName: CATEGORY.name,
     categoryColor: CATEGORY.color,
+  }));
+  personalApi.deleteOrganizationTask.mockResolvedValue(undefined);
+  personalApi.createOrganizationTask.mockImplementation(async (orgId, data, assigneeIds) => ({
+    ...orgTask("recreated", data.start, assigneeIds ?? [ME], { org: orgId }),
+    title: data.title,
+    duration: data.duration,
+    categoryId: data.categoryId,
   }));
 });
 
@@ -408,6 +422,24 @@ describe("orgScheduleStore: rollback and Undo", () => {
     });
     expect(orgApi.createOwnOrganizationTask).not.toHaveBeenCalled();
     expect(ids(store.tasks)).toEqual(["created"]);
+  });
+
+  it("My planner's Undo of a deleted org task also re-creates it in a category of mine", async () => {
+    const { taskStore, ui } = setup("Admin");
+    // Assigned to me by another admin, in their category: the server refuses it on create.
+    const review = orgTask("review", "2026-10-06T09:00:00.000Z", [ME, KARI], { title: "Review", categoryId: "their-category" });
+    taskStore.tasks = [review];
+
+    await taskStore.deleteTask("review");
+    expect(ui.runToastUndo()).toBe(true);
+    await flush();
+
+    expect(personalApi.createOrganizationTask).toHaveBeenCalledWith(
+      ACME,
+      { title: "Review", start: "2026-10-06T09:00:00.000Z", duration: 1, categoryId: CATEGORY.id },
+      [ME, KARI]
+    );
+    expect(ids(taskStore.tasks)).toEqual(["recreated"]);
   });
 
   it("a member's Undo re-creates their own task for themselves (/tasks/personal)", async () => {

@@ -29,6 +29,8 @@ import {
 } from "@/lib/datetime";
 import { OTHER_COLOR } from "@/lib/categoryPalette";
 import { displayTitle, formatMoveAnnouncement } from "@/lib/plannerFormat";
+import { ownCategoryId } from "@/lib/taskClipboard";
+import { readLastCategory } from "@/lib/lastCategory";
 import {
   apiErrorMessage,
   isBadRequest,
@@ -755,18 +757,24 @@ export const useTaskStore = defineStore("tasks", {
 
     /**
      * Undo of a deleted org task: re-create it in its organization — with the same assignees
-     * when I may (re)assign, else as my own org task. It gets a new id.
+     * when I may (re)assign, else as my own org task. It gets a new id, and its category if it is
+     * mine, else one of mine (another admin's category would be refused on create).
      */
     async restoreOrganizationTask(original: Task): Promise<Task | null> {
       const uiStore = useUIStore();
       const assigneeIds = taskCapabilities(original).canReassign
         ? (original.assignees ?? []).map((a) => a.userId).filter(Boolean)
         : null;
+      const categoryId = ownCategoryId(original.categoryId, this.categories, readLastCategory());
+      if (!categoryId) {
+        uiStore.showToast("Add a category first.", "error");
+        return null;
+      }
       try {
         const created = await sessionBound(() =>
           apiDataService.createOrganizationTask(
             original.organizationId!,
-            { title: original.title, start: original.start, duration: original.duration, categoryId: original.categoryId },
+            { title: original.title, start: original.start, duration: original.duration, categoryId },
             assigneeIds
           )
         );
