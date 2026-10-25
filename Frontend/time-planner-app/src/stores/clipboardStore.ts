@@ -6,13 +6,24 @@
 // into another account. Phones paste by tapping a time after "Copy" in the task editor: `armed`
 // shows the "Tap a time to paste" banner until a paste succeeds or the user cancels.
 // The rules (personal copies, paste targets, DST-safe duplicates) live in src/lib/taskClipboard.ts.
+// My planner pastes personal copies (paste/duplicate); an org schedule pastes org tasks into its
+// org (pasteToOrg/duplicateInOrg, §8 Q-C) through orgScheduleStore.
 
 import { defineStore } from "pinia";
 import type { Task } from "@/types";
 import { useAuthStore } from "./authStore";
 import { useTaskStore } from "./taskStore";
 import { useUIStore } from "./uiStore";
-import { copyOf, duplicateStart, newTaskFromCopy, type CopiedTask } from "@/lib/taskClipboard";
+import { useOrgScheduleStore } from "./orgScheduleStore";
+import {
+  copyOf,
+  duplicateStart,
+  newOrgTaskFromCopy,
+  newTaskFromCopy,
+  resolveOrgPasteAssignees,
+  type CopiedTask,
+  type OrgPasteContext,
+} from "@/lib/taskClipboard";
 import { readLastCategory } from "@/lib/lastCategory";
 import { displayTitle } from "@/lib/plannerFormat";
 import type { UtcIsoString } from "@/lib/datetime";
@@ -95,6 +106,40 @@ export const useClipboardStore = defineStore("taskClipboard", {
         return null;
       }
       return taskStore.addTaskCopy(data, kind);
+    },
+
+    /** Paste the copy at `start` into an org schedule: an org task there (see taskClipboard.ts). */
+    async pasteToOrg(start: UtcIsoString, context: OrgPasteContext): Promise<Task | null> {
+      const copied = this.copied;
+      if (!copied) return null;
+      const created = await this.createInOrg(copied, start, "paste", context);
+      if (created) this.armed = false;
+      return created;
+    },
+
+    /** Duplicate an org task of the schedule `days` calendar days later, in the same org. */
+    async duplicateInOrg(task: Task, days: number, context: OrgPasteContext): Promise<Task | null> {
+      const taskStore = useTaskStore();
+      const copied = copyOf(task, { categories: taskStore.categories, templates: taskStore.templates });
+      return this.createInOrg(copied, duplicateStart(task.start, days), "duplicate", context);
+    },
+
+    async createInOrg(
+      copied: CopiedTask,
+      start: UtcIsoString,
+      kind: "paste" | "duplicate",
+      context: OrgPasteContext
+    ): Promise<Task | null> {
+      const taskStore = useTaskStore();
+      const data = newOrgTaskFromCopy(copied, start, {
+        categories: taskStore.categories,
+        lastCategoryId: readLastCategory(),
+      });
+      if (!data) {
+        useUIStore().showToast("Add a category first.", "error");
+        return null;
+      }
+      return useOrgScheduleStore().createCopy(context.orgId, data, resolveOrgPasteAssignees(copied, context), kind);
     },
   },
 });

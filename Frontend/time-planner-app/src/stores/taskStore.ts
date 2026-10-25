@@ -725,6 +725,35 @@ export const useTaskStore = defineStore("tasks", {
     },
 
     /**
+     * Keep My planner in step with a change made in an organization's schedule (3C): the org
+     * task is shown here (D7) when I'm one of its assignees and it starts in the loaded week (and
+     * in the loaded Today list when it starts that day) — inserted or replaced, never duplicated —
+     * and removed otherwise (moved to another week, I was unassigned). `meId` unknown (the
+     * profile fallback is still pending): reload the week instead of guessing.
+     */
+    syncPersonalCopy(task: Task, meId: string | null) {
+      if (!useAuthStore().isAuthenticated) return;
+      if (!meId) {
+        if (lastWeekRange) void this.fetchTasksForRange(lastWeekRange);
+        return;
+      }
+      const me = meId.toLowerCase();
+      const mine = (task.assignees ?? []).some((a) => a.userId.toLowerCase() === me);
+      const inWeek = lastWeekRange !== null && isInRange(task.start, lastWeekRange);
+      const changedWeek = upsertOrRemove(this.tasks, task, mine && inWeek);
+      const changedToday = upsertOrRemove(this.todayTasks, task, mine && this.isInTodayList(task));
+      if (changedWeek || changedToday) taskMutations += 1; // a week response in flight predates this
+    },
+
+    /** An org task was deleted in its schedule: drop its copy from My planner. */
+    removePersonalCopy(taskId: string) {
+      const before = this.tasks.length + this.todayTasks.length;
+      this.tasks = this.tasks.filter((t) => t.id !== taskId);
+      this.todayTasks = this.todayTasks.filter((t) => t.id !== taskId);
+      if (this.tasks.length + this.todayTasks.length !== before) taskMutations += 1;
+    },
+
+    /**
      * Undo of a deleted org task: re-create it in its organization — with the same assignees
      * when I may (re)assign, else as my own org task. It gets a new id.
      */
@@ -884,6 +913,19 @@ export const useTaskStore = defineStore("tasks", {
     }
   },
 });
+
+/** Put `task` into `list` (replace by id) when `keep`, else take it out. Returns whether `list` changed. */
+function upsertOrRemove(list: Task[], task: Task, keep: boolean): boolean {
+  const index = list.findIndex((t) => t.id === task.id);
+  if (keep) {
+    if (index === -1) list.push(task);
+    else list[index] = task;
+    return true;
+  }
+  if (index === -1) return false;
+  list.splice(index, 1);
+  return true;
+}
 
 /**
  * Whether the task store's state may be written to guest storage: signed out, guest data loaded

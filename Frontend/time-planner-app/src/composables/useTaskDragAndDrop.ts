@@ -81,6 +81,11 @@ export interface DragContext {
   leftInset: () => number;
   /** Tasks to check for overlaps (the dragged task itself is skipped). */
   tasks: () => readonly Task[];
+  /**
+   * The task a drop at this position must not overlap (blocking). Default: findConflict against
+   * `tasks()`. The org schedule never blocks (Q3).
+   */
+  conflictOf?: (task: Task) => Task | undefined;
   /** Save the change; resolve true on success. */
   commit: (task: Task, original: Task, mode: DragMode) => Promise<boolean>;
   /** A drop/keyboard move would overlap `other` (reverted, no API call). */
@@ -319,6 +324,7 @@ export interface DragOrigin {
 }
 
 export function useTaskDragAndDrop(ctx: DragContext) {
+  const conflictFor = (task: Task) => (ctx.conflictOf ? ctx.conflictOf(task) : findConflict(task, ctx.tasks()));
   /** Live preview of the dragged task (also kept while saving). */
   const ghost = shallowRef<Task | null>(null);
   /** Id of the task being dragged or saved. */
@@ -620,7 +626,7 @@ export function useTaskDragAndDrop(ctx: DragContext) {
     const current = ghost.value;
     if (current && sameSlot(current, next)) return;
     ghost.value = next;
-    conflict.value = !!findConflict(next, ctx.tasks());
+    conflict.value = !!conflictFor(next);
   }
 
   function loopAutoScroll(): void {
@@ -757,7 +763,7 @@ export function useTaskDragAndDrop(ctx: DragContext) {
     // While the target week is still loading the client can't know its tasks: the server's 409
     // decides (the store toasts and reloads the week).
     const canCheck = !ctx.isLoading?.();
-    const other = canCheck ? findConflict(final, ctx.tasks()) : undefined;
+    const other = canCheck ? conflictFor(final) : undefined;
     if (canCheck && (other || conflict.value)) {
       resetVisuals();
       ctx.onConflict(final, other);
@@ -819,6 +825,8 @@ export type KeyboardMove =
 export interface KeyboardMoveContext {
   days: () => readonly DateKey[];
   tasks: () => readonly Task[];
+  /** Blocking overlap check of the final position. Default: findConflict against `tasks()`. */
+  conflictOf?: (task: Task) => Task | undefined;
   commit: (task: Task, original: Task) => Promise<boolean>;
   onConflict: (task: Task, other?: Task) => void;
   /** Called after every step with the new (uncommitted) position. */
@@ -942,7 +950,7 @@ export function useKeyboardTaskMoves(ctx: KeyboardMoveContext) {
       setOverride(id, null);
       return;
     }
-    const other = findConflict(final, ctx.tasks());
+    const other = ctx.conflictOf ? ctx.conflictOf(final) : findConflict(final, ctx.tasks());
     if (other) {
       originals.delete(id);
       setOverride(id, null);
