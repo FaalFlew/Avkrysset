@@ -312,8 +312,12 @@ Edits to 3B files must be additive. Ownership:
 ### 5.0 Manual verification recipe (every sub-phase)
 - API (PowerShell): `$env:ConnectionStrings__DefaultConnection="Server=(localdb)\MSSQLLocalDB;Database=TimePlannerDb_<phase>_<rand>;Trusted_Connection=True;TrustServerCertificate=True"`,
   `$env:Serilog__WriteTo__1__Args__path="<scratchpad>\apilogs\log-.txt"`, `$env:JwtSettings__Secret="<test value, 64 chars>"`,
-  `$env:PostmarkSettings__ServerToken=""` (the real secrets file is loaded otherwise), `$env:FrontendBaseUrl="http://localhost:<vite>"`.
-  Then `dotnet ef database update` (same env), then `dotnet run --urls http://localhost:<api>`.
+  `$env:FrontendBaseUrl="http://localhost:<vite>"`. Then `dotnet ef database update` (same env), then run the API.
+  **Email safety:** in PowerShell `$env:PostmarkSettings__ServerToken=""` DELETES the variable, so the real token in
+  `appsettings.Secrets.json` would load. Run the API from a content root without that file: a git worktree's `TimePlanner.API`
+  (worktrees never contain it), or in the main checkout `dotnet <TimePlanner.API.dll> --contentRoot <scratch folder holding
+  copies of appsettings.json + appsettings.Development.json> --urls http://localhost:<api>`. Git Bash `export
+  PostmarkSettings__ServerToken=` (empty value) also works. Check that the first email logs "Postmark Server Token is not configured."
 - Vite: `$env:VITE_API_BASE_URL="http://localhost:<api>/api"; npx vite --port <unique> --strictPort` (never the production
   `.env` URL).
 - Two users at once: storage is per origin, so drive user A in your own browser-pane tab and users B/C through a small Node script
