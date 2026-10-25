@@ -17,6 +17,7 @@ import { useOrgStore } from "@/stores/orgStore";
 import { useUIStore } from "@/stores/uiStore";
 import { apiErrorMessage, httpStatus, isSessionChangedError } from "@/lib/apiErrors";
 import { formatZoneLabel } from "@/lib/datetime";
+import { currentZoneName } from "@/lib/zoneNames";
 import type { Organization } from "@/types/org";
 
 const NAME_MAX = 150;
@@ -44,7 +45,7 @@ watch(
 
 const trimmed = computed(() => name.value.trim());
 const dirty = computed(() => trimmed.value !== props.org.name || zone.value !== props.org.timeZoneId);
-const zoneLabel = computed(() => formatZoneLabel(props.org.timeZoneId));
+const zoneLabel = computed(() => formatZoneLabel(currentZoneName(props.org.timeZoneId)));
 
 function edited(): void {
   nameError.value = "";

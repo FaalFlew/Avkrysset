@@ -18,7 +18,7 @@ import { UiBadge, UiButton, UiCard, UiInput, UiSelect, UiSkeleton, type SelectOp
 import { useOrgMembersStore } from "@/stores/orgMembersStore";
 import { useUIStore } from "@/stores/uiStore";
 import { apiErrorMessage, isSessionChangedError } from "@/lib/apiErrors";
-import { formatDateTime, formatRelativeToNow } from "@/lib/datetime";
+import { formatDateTime, formatRelativeToNow, minutesUntil } from "@/lib/datetime";
 import { useNow } from "@/composables/useClock";
 import type { AssignableRole, Invitation } from "@/types/org";
 
@@ -89,9 +89,11 @@ async function withdraw(invitation: Invitation): Promise<void> {
 }
 
 const roleText = (r: AssignableRole) => (r === "Admin" ? "Admin" : "Member");
+/** "expires in 7 days"; one that ran out while the page was open: "expired 5 minutes ago". */
 const expiry = (invitation: Invitation) => {
   void now.value; // re-render as time passes
-  return formatRelativeToNow(invitation.expiryUtc);
+  const verb = minutesUntil(invitation.expiryUtc) <= 0 ? "expired" : "expires";
+  return `${verb} ${formatRelativeToNow(invitation.expiryUtc)}`;
 };
 const countLabel = computed(() => (props.invitations.length === 1 ? "1 pending" : `${props.invitations.length} pending`));
 </script>
@@ -144,7 +146,7 @@ const countLabel = computed(() => (props.invitations.length === 1 ? "1 pending" 
             <span class="pending__meta">
               <span v-if="invitation.invitedByDisplayName">Invited by {{ invitation.invitedByDisplayName }} · </span>
               <time :datetime="invitation.expiryUtc" :title="formatDateTime(invitation.expiryUtc)">
-                expires {{ expiry(invitation) }}
+                {{ expiry(invitation) }}
               </time>
             </span>
           </span>

@@ -137,7 +137,7 @@ const regenerateItems = computed<MenuItem[]>(() =>
         <dt class="code__label">
           <KeyRound :size="14" aria-hidden="true" />
           {{ row.label }}
-          <span class="code__hint">· {{ row.hint }}</span>
+          <span class="code__hint">{{ row.hint }}</span>
         </dt>
         <dd class="code__value">
           <span class="code__text" :class="{ 'is-expired': isExpired(row) }">{{ row.code }}</span>
@@ -190,7 +190,11 @@ const regenerateItems = computed<MenuItem[]>(() =>
 .code__label :deep(svg) {
   color: var(--text-tertiary);
 }
+/* The hint gets its own line, so it never wraps under the label with a stray separator. */
 .code__hint {
+  flex-basis: 100%;
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
   font-weight: var(--fw-regular);
   color: var(--text-tertiary);
 }

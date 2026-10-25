@@ -18,7 +18,6 @@ import { useOrgMembersStore } from "@/stores/orgMembersStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useOrgPermissions } from "@/composables/useOrgPermissions";
 import { apiErrorMessage, isSessionChangedError } from "@/lib/apiErrors";
-import type { Membership } from "@/types/org";
 
 const STATUS_MAX = 150;
 
@@ -29,28 +28,27 @@ const perms = useOrgPermissions();
 const membersStore = useOrgMembersStore();
 const uiStore = useUIStore();
 
-const membership = ref<Membership | null>(null);
+/** The message the server has (empty when it couldn't be loaded). */
+const saved = ref("");
 const loading = ref(true);
 const status = ref("");
 const statusError = ref("");
 const saving = ref(false);
 const justSaved = ref(false);
 
-const saved = computed(() => membership.value?.statusMessage ?? "");
 const trimmed = computed(() => status.value.trim());
-const dirty = computed(() => !!membership.value && trimmed.value !== saved.value);
+const dirty = computed(() => trimmed.value !== saved.value);
 const leavePermission = computed(() => perms.can("org.leave"));
 
 async function load(): Promise<void> {
   loading.value = true;
   try {
     const mine = await sessionBound(() => orgService.getMyMembership(props.orgId));
-    membership.value = mine;
-    status.value = mine.statusMessage ?? "";
+    saved.value = mine.statusMessage ?? "";
+    status.value = saved.value;
   } catch (error) {
     if (isSessionChangedError(error)) return;
     // The form still works without the current message (it starts empty).
-    membership.value = null;
     statusError.value = apiErrorMessage(error, "Couldn't load your status message.");
   } finally {
     loading.value = false;
@@ -68,7 +66,7 @@ async function save(): Promise<void> {
   saving.value = true;
   try {
     await membersStore.updateMyStatus(props.orgId, perms.meId.value, trimmed.value || null);
-    if (membership.value) membership.value = { ...membership.value, statusMessage: trimmed.value || null };
+    saved.value = trimmed.value;
     status.value = trimmed.value;
     justSaved.value = true;
     uiStore.announce(trimmed.value ? "Status message saved." : "Status message cleared.");

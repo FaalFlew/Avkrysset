@@ -88,6 +88,9 @@ async function transfer(member: Membership): Promise<void> {
   try {
     await store.transferOwnership(orgId.value, member.userId, perms.meId.value);
     uiStore.showToast(`${member.displayName} now owns ${orgName.value}. You're an admin.`, "success", 6000);
+    // The new owner's row has no menu any more (focus was on its trigger): start again from the list.
+    await nextTick();
+    listHeading.value?.focus();
   } catch (error) {
     if (isSessionChangedError(error)) return;
     uiStore.showToast(apiErrorMessage(error, "Couldn't transfer ownership."), "error");

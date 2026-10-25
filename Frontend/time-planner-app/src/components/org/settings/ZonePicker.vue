@@ -3,7 +3,9 @@
  * ZonePicker — choose an IANA time zone: a field showing the current zone with its offset
  * ("America/New_York (UTC−05:00)") that opens a searchable list of every zone the browser knows
  * (supportedTimeZones). Search matches city/region words and offsets ("oslo", "new york",
- * "+05:45", "-03:00"). Keyboard: type to filter, ↑/↓ to move, Enter to pick, Esc to close.
+ * "+05:45", "-03:00"). Zones are listed and saved under their current names even where the
+ * browser reports a legacy id ("Asia/Kolkata", not "Asia/Calcutta"); the old name still matches.
+ * Keyboard: type to filter, ↑/↓ to move, Enter to pick, Esc to close.
  * Props:
  *   modelValue: string — IANA zone (v-model)
  *   label: string
@@ -15,6 +17,7 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import { Check, ChevronDown, CircleAlert, Globe, Search } from "lucide-vue-next";
 import { UiButton, UiDialog } from "@/components/ui";
 import { formatZoneLabel, getActiveTimeZone, supportedTimeZones } from "@/lib/datetime";
+import { currentZoneName, zoneChoices } from "@/lib/zoneNames";
 
 const model = defineModel<string>({ required: true });
 const props = withDefaults(
@@ -37,22 +40,27 @@ const query = ref("");
 const active = ref(0);
 const listEl = ref<HTMLElement | null>(null);
 
-const currentLabel = computed(() => (model.value ? formatZoneLabel(model.value) : "Choose a time zone"));
+/** The selected zone under its current name (a stored legacy id reads as its new name). */
+const selected = computed(() => (model.value ? currentZoneName(model.value) : ""));
+const currentLabel = computed(() => (selected.value ? formatZoneLabel(selected.value) : "Choose a time zone"));
 const describedBy = computed(() => [props.hint ? hintId : "", props.error ? errorId : ""].filter(Boolean).join(" ") || undefined);
 
 interface ZoneOption {
   zone: string;
   label: string;
-  /** Lower-case words to match: the zone with spaces for "_" and "/", plus its offset label. */
+  /** Lower-case words to match: the zone (and legacy ids) with spaces for "_" and "/", plus its offset label. */
   haystack: string;
 }
 
 let allOptions: ZoneOption[] | null = null;
 function options(): ZoneOption[] {
   if (!allOptions) {
-    allOptions = supportedTimeZones().map((zone) => {
+    // The stored zone is offered even when the browser's list lacks it.
+    const zones = model.value ? [...supportedTimeZones(), model.value] : supportedTimeZones();
+    allOptions = zoneChoices(zones).map(({ zone, aliases }) => {
       const label = formatZoneLabel(zone);
-      const haystack = `${zone} ${zone.replace(/[_/]/g, " ")} ${label.replace(/−/g, "-")}`.toLowerCase();
+      const names = [zone, ...aliases].map((name) => `${name} ${name.replace(/[_/]/g, " ")}`).join(" ");
+      const haystack = `${names} ${label.replace(/−/g, "-")}`.toLowerCase();
       return { zone, label, haystack };
     });
   }
@@ -68,15 +76,25 @@ const normalizedQuery = computed(() =>
     .filter(Boolean)
 );
 
+/** A zone whose name or city starts with the query ("utc" → UTC, "new y" → America/New_York) is listed first. */
+function startsWithQuery(option: ZoneOption, query: string): boolean {
+  const zone = option.zone.toLowerCase().replace(/_/g, " ");
+  const city = zone.slice(zone.lastIndexOf("/") + 1);
+  return zone.startsWith(query) || city.startsWith(query);
+}
+
 const matches = computed(() => {
   if (!open.value) return [];
   const words = normalizedQuery.value;
   const list = options();
-  return words.length === 0 ? list : list.filter((o) => words.every((w) => o.haystack.includes(w)));
+  if (words.length === 0) return list;
+  const found = list.filter((o) => words.every((w) => o.haystack.includes(w)));
+  const query = words.join(" ");
+  return [...found.filter((o) => startsWithQuery(o, query)), ...found.filter((o) => !startsWithQuery(o, query))];
 });
 const shown = computed(() => matches.value.slice(0, MAX_RESULTS));
 const moreCount = computed(() => Math.max(0, matches.value.length - MAX_RESULTS));
-const deviceZone = getActiveTimeZone();
+const deviceZone = currentZoneName(getActiveTimeZone());
 
 watch(query, () => {
   active.value = 0;
@@ -87,7 +105,7 @@ function openPicker(): void {
   query.value = "";
   open.value = true;
   void nextTick(() => {
-    const index = shown.value.findIndex((o) => o.zone === model.value);
+    const index = shown.value.findIndex((o) => o.zone === selected.value);
     active.value = index >= 0 ? index : 0;
     scrollActiveIntoView();
   });
@@ -175,14 +193,14 @@ function onKeydown(event: KeyboardEvent): void {
           :key="option.zone"
           role="option"
           class="zone-option"
-          :class="{ 'is-active': index === active, 'is-selected': option.zone === model }"
-          :aria-selected="option.zone === model"
+          :class="{ 'is-active': index === active, 'is-selected': option.zone === selected }"
+          :aria-selected="option.zone === selected"
           @pointermove="active = index"
           @click="pick(option)"
         >
           <span class="zone-option__label">{{ option.label }}</span>
           <span v-if="option.zone === deviceZone" class="zone-option__tag">This device</span>
-          <Check v-if="option.zone === model" :size="16" class="zone-option__check" aria-hidden="true" />
+          <Check v-if="option.zone === selected" :size="16" class="zone-option__check" aria-hidden="true" />
         </li>
         <li v-if="shown.length === 0" class="zone-list__empty" role="presentation">No time zone matches “{{ query.trim() }}”.</li>
       </ul>

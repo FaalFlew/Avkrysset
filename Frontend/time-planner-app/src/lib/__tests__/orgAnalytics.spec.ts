@@ -120,6 +120,13 @@ describe(`orgSnapshot (${TEST_ZONE})`, () => {
       ["Ops", 0.25],
     ]);
     expect(snapshot.periods[2]!.topCategory).toBeNull();
+
+    // Two creators' default "Other" categories: same colour, same name — still named.
+    const twoOthers = orgSnapshot(
+      { totalHours: 8, taskCount: 2, timePerCategory: [DESIGN, { ...DESIGN, categoryId: "other-2" }], breakdownData: [point("2026-03", 8)] },
+      sel({ view: "monthly" })
+    );
+    expect(twoOthers.periods[2]!.topCategory).toBe("Design");
   });
 });
 

@@ -185,6 +185,7 @@ const liveMessage = computed(() => {
           :title="notFound ? 'No analytics for this person' : 'Couldn\'t load analytics'"
           :description="notFound ? `They aren't a member of ${orgName}.` : (error ?? undefined)"
           :retrying="isLoading || isRefetching"
+          :hide-retry="notFound"
           @retry="analytics.refetch()"
         >
           <template v-if="isDrillDown" #actions>

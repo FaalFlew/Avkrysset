@@ -31,11 +31,14 @@ const share = (hours: number, total: number) => (total > 0 ? hours / total : 0);
 export function orgSnapshot(dto: OrgAnalyticsData, sel: AnalyticsSelection): AnalyticsSnapshot {
   const totalHours = Number.isFinite(dto.totalHours) ? dto.totalHours : 0;
 
-  // The API names only the dominant category's color per period; name it when unambiguous.
+  // The API names only the dominant category's color per period; name it when unambiguous
+  // (several creators' "Other" categories share a color and a name: still "Other").
   const topCategoryByColor = (color: string | undefined): string | null => {
     if (!color) return null;
-    const matches = dto.timePerCategory.filter((c) => c.categoryColor.toLowerCase() === color.toLowerCase());
-    return matches.length === 1 ? matches[0]!.categoryName : null;
+    const names = new Set(
+      dto.timePerCategory.filter((c) => c.categoryColor.toLowerCase() === color.toLowerCase()).map((c) => c.categoryName)
+    );
+    return names.size === 1 ? [...names][0]! : null;
   };
 
   const buckets = analyticsBuckets(sel);

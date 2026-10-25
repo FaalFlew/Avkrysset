@@ -40,6 +40,14 @@ watch(
   },
   { immediate: true }
 );
+// After a transfer the danger zone (which had focus) is gone: put focus on the page heading.
+watch(isOwner, async (owner, wasOwner) => {
+  if (owner || !wasOwner) return;
+  await nextTick();
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected) return;
+  document.querySelector<HTMLElement>("[data-page-heading]")?.focus({ preventScroll: true });
+});
 const admins = computed(() =>
   orgId.value && membersStore.orgId?.toLowerCase() === orgId.value.toLowerCase() ? membersStore.activeAdmins : []
 );
