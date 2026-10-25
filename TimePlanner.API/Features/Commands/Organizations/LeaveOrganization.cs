@@ -4,6 +4,7 @@ using TimePlanner.API.Data;
 using TimePlanner.API.Exceptions;
 using TimePlanner.API.Models.Organization;
 using TimePlanner.API.Services;
+using TimePlanner.API.Utilities;
 
 namespace TimePlanner.API.Features.Commands.Organizations;
 
@@ -38,9 +39,9 @@ public class LeaveOrganizationCommandHandler : IRequestHandler<LeaveOrganization
 
         if (membership == null || membership.Status != MembershipStatus.Active)
         {
-            // If the user isn't an active member, there's nothing to do.
-            // This is not an error; the desired state (not being an active member) is already true.
-            return;
+            // Like every organization endpoint: anyone who isn't an active member (never joined, already left,
+            // removed, or the organization doesn't exist) gets 404 and learns nothing about the organization.
+            throw new KeyNotFoundException(AuthorizationExtensions.OrganizationNotFoundMessage);
         }
 
         // Business Rule: The Owner cannot leave the organization. They must transfer ownership first.

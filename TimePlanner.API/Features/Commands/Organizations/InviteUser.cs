@@ -44,13 +44,16 @@ public class InviteUserCommandHandler : IRequestHandler<InviteUserCommand, Organ
     private readonly ICurrentUserService _currentUserService;
     private readonly IEmailService _emailService;
     private readonly IConfiguration _configuration;
+    private readonly IOrganizationNotificationService _notificationService;
 
-    public InviteUserCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService, IEmailService emailService, IConfiguration configuration)
+    public InviteUserCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService, IEmailService emailService,
+        IConfiguration configuration, IOrganizationNotificationService notificationService)
     {
         _context = context;
         _currentUserService = currentUserService;
         _emailService = emailService;
         _configuration = configuration;
+        _notificationService = notificationService;
     }
 
     public async Task<OrganizationInvitationDto> Handle(InviteUserCommand request, CancellationToken cancellationToken)
@@ -129,6 +132,9 @@ public class InviteUserCommandHandler : IRequestHandler<InviteUserCommand, Organ
                         $"<p>If you were not expecting this, you can safely ignore this email.</p>";
 
         await _emailService.SendEmailAsync(email, $"You're invited to join {organization.Name} on Time Planner", emailBody);
+
+        await _notificationService.InvitationsChanged(request.OrganizationId);
+        await _notificationService.MyInvitationsChanged(email);
 
         return await _context.OrganizationInvitations
             .AsNoTracking()

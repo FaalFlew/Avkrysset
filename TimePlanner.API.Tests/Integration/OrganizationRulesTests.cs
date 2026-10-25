@@ -37,6 +37,20 @@ public sealed class OrganizationRulesTests
     }
 
     [Fact]
+    public async Task Leaving_without_an_active_membership_is_404()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var leave = $"/api/organizations/{org.OrgId}/members/me/leave";
+
+        await AssertStatusAsync(await org.Outsider.Client.PostAsync(leave, null), HttpStatusCode.NotFound, "Organization not found.");
+        await AssertStatusAsync(await org.Outsider.Client.PostAsync($"/api/organizations/{Guid.NewGuid()}/members/me/leave", null),
+            HttpStatusCode.NotFound, "Organization not found.");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await org.Member.Client.PostAsync(leave, null)).StatusCode);
+        await AssertStatusAsync(await org.Member.Client.PostAsync(leave, null), HttpStatusCode.NotFound, "Organization not found.");
+    }
+
+    [Fact]
     public async Task Ownership_transfer_rules_return_400()
     {
         var org = await OrgTestKit.CreateAsync(_fixture);

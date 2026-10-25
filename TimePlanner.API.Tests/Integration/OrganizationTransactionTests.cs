@@ -174,7 +174,7 @@ public sealed class OrganizationTransactionTests
 
         Assert.Equal((1, 1), await CountTaskAsync(issueTitle));
         Assert.Equal(taskId, await ReadIssueConversionAsync(issueId));
-        Assert.Equal(new[] { "TaskCreated", "IssueDeleted" }, _fixture.Notifications.EventsFor(org.Id).Skip(events));
+        Assert.Equal(new[] { "TaskCreated", "IssueUpdated" }, _fixture.Notifications.EventsFor(org.Id).Skip(events));
     }
 
     [Fact]
@@ -197,9 +197,10 @@ public sealed class OrganizationTransactionTests
         var url = $"/api/invitations/{Uri.EscapeDataString(token)}/accept";
         var before = _fixture.Notifications.EventsFor(org.Id).Length;
 
+        // Fails the membership insert, after the invitation was already marked Accepted in the same transaction.
         using (_fixture.Faults.Arm(
-                   ctx => ctx.ChangeTracker.Entries<OrganizationInvitation>()
-                       .Any(e => e.Entity.Id == invitationId && e.State == EntityState.Modified),
+                   ctx => ctx.ChangeTracker.Entries<OrganizationMembership>()
+                       .Any(e => e.Entity.UserId == invitee.Id && e.State == EntityState.Added),
                    () => new InvalidOperationException("Forced failure inside the transaction.")))
         {
             var failed = await invitee.Client.PostAsync(url, null);
@@ -217,7 +218,7 @@ public sealed class OrganizationTransactionTests
         var membership = await ReadMembershipAsync(org.Id, invitee.Id);
         Assert.NotNull(membership);
         Assert.Equal((OrganizationRoles.Member, MembershipStatus.Active), (membership!.Role, membership.Status));
-        Assert.Equal(new[] { "MemberJoined" }, NewEvents(org.Id, before));
+        Assert.Equal(new[] { "MemberJoined", "InvitationsChanged" }, NewEvents(org.Id, before));
     }
 
     [Fact]
@@ -228,9 +229,10 @@ public sealed class OrganizationTransactionTests
         var body = new { organizationId = org.Id, newOwnerUserId = admin.Id };
         var before = _fixture.Notifications.EventsFor(org.Id).Length;
 
+        // Fails the role swap, after the organization was already handed over in the same transaction.
         using (_fixture.Faults.Arm(
-                   ctx => ctx.ChangeTracker.Entries<Organization>()
-                       .Any(e => e.Entity.Id == org.Id && e.State == EntityState.Modified),
+                   ctx => ctx.ChangeTracker.Entries<OrganizationMembership>()
+                       .Any(e => e.Entity.OrganizationId == org.Id && e.State == EntityState.Modified),
                    () => new InvalidOperationException("Forced failure inside the transaction.")))
         {
             var failed = await owner.Client.PostAsJsonAsync(url, body);
