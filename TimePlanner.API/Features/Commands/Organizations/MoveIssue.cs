@@ -57,9 +57,10 @@ public class MoveIssueCommandHandler : IRequestHandler<MoveIssueCommand>
         }
 
         // 3. Perform the move.
+        var oldPanelId = issue.IssuePanelId;
         issue.IssuePanelId = request.NewPanelId;
         await _context.SaveChangesAsync(cancellationToken);
-        await _notificationService.IssueMoved(request.OrganizationId, request.IssueId, request.NewPanelId);
+        await _notificationService.IssueMoved(request.OrganizationId, request.IssueId, oldPanelId, request.NewPanelId);
 
     }
 }

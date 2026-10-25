@@ -179,7 +179,7 @@ public sealed class InvitationApiTests
         Assert.Equal(InvitationStatus.Accepted, await ReadAsync(invitationId, i => i.Status));
         var organization = await OrgTestKit.ReadJsonAsync(await newcomer.Client.GetAsync($"/api/organizations/{org.OrgId}"), HttpStatusCode.OK);
         Assert.Equal((newcomer.Id, "Owner"), (organization.GetProperty("ownerId").GetGuid(), organization.GetProperty("myRole").GetString()));
-        Assert.Empty(_fixture.Notifications.EventsFor(org.OrgId).Skip(before)); // nobody joined
+        Assert.Equal(new[] { "InvitationsChanged" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before)); // nobody joined
 
         // Same for an admin invited as a Member: no demotion.
         var admin = await _fixture.CreateUserAsync();

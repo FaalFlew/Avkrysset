@@ -7,37 +7,79 @@ using TimePlanner.API.Services;
 
 namespace TimePlanner.API.Tests.Integration;
 
-/// <summary>Stands in for the SignalR notifier and records every event per organization.</summary>
-public sealed class RecordingNotificationService : IOrganizationNotificationService
+/// <summary>
+/// The log of every real-time event the API sent, per organization. The events are still delivered by the real
+/// SignalR notifier (see <see cref="RecordingNotifier"/>), so hub clients in tests receive them.
+/// </summary>
+public sealed class RecordingNotificationService
 {
     private readonly ConcurrentQueue<(Guid OrganizationId, string Event)> _events = new();
+    private readonly ConcurrentQueue<string> _inboxEmails = new();
 
     public string[] EventsFor(Guid organizationId) =>
         _events.Where(e => e.OrganizationId == organizationId).Select(e => e.Event).ToArray();
 
-    private Task Record(Guid organizationId, string name)
+    /// <summary>How many times "MyInvitationsChanged" was raised for <paramref name="email"/>.</summary>
+    public int InboxChangesFor(string email) => _inboxEmails.Count(e => string.Equals(e, email, StringComparison.OrdinalIgnoreCase));
+
+    internal void Record(Guid organizationId, string name) => _events.Enqueue((organizationId, name));
+
+    internal void RecordInbox(string email) => _inboxEmails.Enqueue(email);
+}
+
+/// <summary>Records each event in <see cref="RecordingNotificationService"/>, then lets the real notifier send it.</summary>
+public sealed class RecordingNotifier(RecordingNotificationService log, SignalROrganizationNotifier inner) : IOrganizationNotificationService
+{
+    private Task Record(Guid organizationId, string name, Func<Task> send)
     {
-        _events.Enqueue((organizationId, name));
-        return Task.CompletedTask;
+        log.Record(organizationId, name);
+        return send();
     }
 
-    public Task TaskCreated(Guid organizationId, TaskItemDto task) => Record(organizationId, nameof(TaskCreated));
-    public Task TaskUpdated(Guid organizationId, TaskItemDto task) => Record(organizationId, nameof(TaskUpdated));
-    public Task TaskDeleted(Guid organizationId, Guid taskId) => Record(organizationId, nameof(TaskDeleted));
-    public Task IssueCreated(Guid organizationId, IssueDto issue) => Record(organizationId, nameof(IssueCreated));
-    public Task IssueUpdated(Guid organizationId, IssueDto issue) => Record(organizationId, nameof(IssueUpdated));
-    public Task IssueDeleted(Guid organizationId, Guid panelId, Guid issueId) => Record(organizationId, nameof(IssueDeleted));
-    public Task OrganizationUpdated(Guid organizationId, OrganizationDto organization) => Record(organizationId, nameof(OrganizationUpdated));
-    public Task MemberRemoved(Guid organizationId, Guid removedUserId) => Record(organizationId, nameof(MemberRemoved));
-    public Task MemberRoleUpdated(Guid organizationId, Guid memberUserId, string newRole) => Record(organizationId, nameof(MemberRoleUpdated));
-    public Task PanelCreated(Guid organizationId, IssuePanelDto panel) => Record(organizationId, nameof(PanelCreated));
-    public Task PanelUpdated(Guid organizationId, IssuePanelDto panel) => Record(organizationId, nameof(PanelUpdated));
-    public Task PanelDeleted(Guid organizationId, Guid panelId) => Record(organizationId, nameof(PanelDeleted));
-    public Task IssueMoved(Guid organizationId, Guid issueId, Guid newPanelId) => Record(organizationId, nameof(IssueMoved));
-    public Task MemberJoined(Guid organizationId, OrganizationMembershipDto membership) => Record(organizationId, nameof(MemberJoined));
-    public Task MemberLeft(Guid organizationId, Guid leftUserId) => Record(organizationId, nameof(MemberLeft));
-    public Task OwnershipTransferred(Guid organizationId, Guid newOwnerId, Guid oldOwnerId) => Record(organizationId, nameof(OwnershipTransferred));
-    public Task MemberSettingsUpdated(Guid organizationId, OrganizationMembershipDto membership) => Record(organizationId, nameof(MemberSettingsUpdated));
+    public Task TaskCreated(Guid organizationId, TaskItemDto task) =>
+        Record(organizationId, nameof(TaskCreated), () => inner.TaskCreated(organizationId, task));
+    public Task TaskUpdated(Guid organizationId, TaskItemDto task, IReadOnlyCollection<Guid> previousAssigneeIds) =>
+        Record(organizationId, nameof(TaskUpdated), () => inner.TaskUpdated(organizationId, task, previousAssigneeIds));
+    public Task TaskDeleted(Guid organizationId, Guid taskId, IReadOnlyCollection<Guid> assigneeIds) =>
+        Record(organizationId, nameof(TaskDeleted), () => inner.TaskDeleted(organizationId, taskId, assigneeIds));
+    public Task IssueCreated(Guid organizationId, IssueDto issue) =>
+        Record(organizationId, nameof(IssueCreated), () => inner.IssueCreated(organizationId, issue));
+    public Task IssueUpdated(Guid organizationId, IssueDto issue) =>
+        Record(organizationId, nameof(IssueUpdated), () => inner.IssueUpdated(organizationId, issue));
+    public Task IssueDeleted(Guid organizationId, Guid panelId, Guid issueId) =>
+        Record(organizationId, nameof(IssueDeleted), () => inner.IssueDeleted(organizationId, panelId, issueId));
+    public Task IssueMoved(Guid organizationId, Guid issueId, Guid oldPanelId, Guid newPanelId) =>
+        Record(organizationId, nameof(IssueMoved), () => inner.IssueMoved(organizationId, issueId, oldPanelId, newPanelId));
+    public Task PanelCreated(Guid organizationId, IssuePanelDto panel) =>
+        Record(organizationId, nameof(PanelCreated), () => inner.PanelCreated(organizationId, panel));
+    public Task PanelUpdated(Guid organizationId, IssuePanelDto panel) =>
+        Record(organizationId, nameof(PanelUpdated), () => inner.PanelUpdated(organizationId, panel));
+    public Task PanelDeleted(Guid organizationId, Guid panelId) =>
+        Record(organizationId, nameof(PanelDeleted), () => inner.PanelDeleted(organizationId, panelId));
+    public Task OrganizationUpdated(Guid organizationId, OrganizationDto organization) =>
+        Record(organizationId, nameof(OrganizationUpdated), () => inner.OrganizationUpdated(organizationId, organization));
+    public Task OrganizationDeleted(Guid organizationId, IReadOnlyCollection<Guid> memberUserIds) =>
+        Record(organizationId, nameof(OrganizationDeleted), () => inner.OrganizationDeleted(organizationId, memberUserIds));
+    public Task MemberJoined(Guid organizationId, OrganizationMembershipDto membership) =>
+        Record(organizationId, nameof(MemberJoined), () => inner.MemberJoined(organizationId, membership));
+    public Task MemberLeft(Guid organizationId, Guid leftUserId) =>
+        Record(organizationId, nameof(MemberLeft), () => inner.MemberLeft(organizationId, leftUserId));
+    public Task MemberRemoved(Guid organizationId, Guid removedUserId, bool tasksDeleted) =>
+        Record(organizationId, nameof(MemberRemoved), () => inner.MemberRemoved(organizationId, removedUserId, tasksDeleted));
+    public Task MemberRoleUpdated(Guid organizationId, Guid memberUserId, string newRole) =>
+        Record(organizationId, nameof(MemberRoleUpdated), () => inner.MemberRoleUpdated(organizationId, memberUserId, newRole));
+    public Task MemberSettingsUpdated(Guid organizationId, OrganizationMembershipDto membership) =>
+        Record(organizationId, nameof(MemberSettingsUpdated), () => inner.MemberSettingsUpdated(organizationId, membership));
+    public Task OwnershipTransferred(Guid organizationId, Guid newOwnerId, Guid oldOwnerId) =>
+        Record(organizationId, nameof(OwnershipTransferred), () => inner.OwnershipTransferred(organizationId, newOwnerId, oldOwnerId));
+    public Task InvitationsChanged(Guid organizationId) =>
+        Record(organizationId, nameof(InvitationsChanged), () => inner.InvitationsChanged(organizationId));
+
+    public Task MyInvitationsChanged(string invitedEmail)
+    {
+        log.RecordInbox(invitedEmail);
+        return inner.MyInvitationsChanged(invitedEmail);
+    }
 }
 
 /// <summary>Stands in for the Postmark email service: nothing is sent, every message is recorded.</summary>
