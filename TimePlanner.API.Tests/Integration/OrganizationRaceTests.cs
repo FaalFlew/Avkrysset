@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
@@ -9,9 +10,10 @@ using TimePlanner.API.Models.Organization;
 namespace TimePlanner.API.Tests.Integration;
 
 /// <summary>
-/// The same request sent several times at once (a double click, two tabs, two admins). The API holds every copy
-/// until all of them passed their "already done?" checks, so they really race. Exactly one may win; the others get
-/// the 409 the same request returns when sent afterwards, never a 500 and never a second task or membership.
+/// Requests that race (a double click, two tabs, two admins). The API holds them until all of them passed their
+/// checks, so they really race. Exactly one may win; the others get the answer they get when sent afterwards
+/// (409, or 403 for an owner who no longer is one), never a 500, a second task or membership, a second owner, or a
+/// change to an issue that was just converted.
 /// </summary>
 [Collection(ApiCollection.Name)]
 public sealed class OrganizationRaceTests
@@ -150,7 +152,90 @@ public sealed class OrganizationRaceTests
         Assert.Equal(new[] { "MemberJoined", "InvitationsChanged" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before));
     }
 
+    [Fact]
+    public async Task Parallel_ownership_transfers_leave_exactly_one_owner()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var codes = await OrgTestKit.ReadJsonAsync(await org.Owner.Client.GetAsync($"/api/organizations/{org.OrgId}/join-codes"), HttpStatusCode.OK);
+        var secondAdmin = await _fixture.CreateUserAsync();
+        await OrgTestKit.JoinAsync(secondAdmin, codes.GetProperty("adminJoinCode").GetString()!);
+        var url = $"/api/organizations/{org.OrgId}/transfer-ownership";
+        var before = _fixture.Notifications.EventsFor(org.OrgId).Length;
+
+        HttpResponseMessage[] responses;
+        // Two tabs, two different admins: both requests passed the "are you the owner?" check.
+        using (_fixture.Races.HoldTransactionStarts(2))
+        {
+            responses = await Task.WhenAll(
+                org.Owner.Client.PostAsJsonAsync(url, new { organizationId = org.OrgId, newOwnerUserId = org.Admin.Id }),
+                org.Owner.Client.PostAsJsonAsync(url, new { organizationId = org.OrgId, newOwnerUserId = secondAdmin.Id }));
+        }
+
+        var transferred = Assert.Single(responses, r => r.StatusCode == HttpStatusCode.NoContent);
+        // The loser is no longer the owner: the same 403 as a transfer sent afterwards.
+        await AssertStatusAsync(Assert.Single(responses, r => r != transferred),
+            HttpStatusCode.Forbidden, "Only the organization owner can transfer ownership.");
+
+        using var scope = _fixture.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var owners = await db.OrganizationMemberships.IgnoreQueryFilters()
+            .Where(m => m.OrganizationId == org.OrgId && m.Role == OrganizationRoles.Owner).Select(m => m.UserId).ToListAsync();
+        var ownerId = await db.Organizations.IgnoreQueryFilters().Where(o => o.Id == org.OrgId).Select(o => o.OwnerId).SingleAsync();
+        Assert.Equal(new[] { ownerId }, owners);
+        Assert.Contains(ownerId, new[] { org.Admin.Id, secondAdmin.Id });
+        Assert.Equal(OrganizationRoles.Admin, await db.OrganizationMemberships.IgnoreQueryFilters()
+            .Where(m => m.OrganizationId == org.OrgId && m.UserId == org.Owner.Id).Select(m => m.Role).SingleAsync());
+        Assert.Single(_fixture.Notifications.EventsFor(org.OrgId).Skip(before), e => e == "OwnershipTransferred");
+    }
+
+    [Theory]
+    [InlineData("edit", "Cannot edit an issue that has already been converted to a task.")]
+    [InlineData("move", "Cannot move an issue that has already been converted to a task.")]
+    [InlineData("delete", "Cannot delete an issue that has already been converted to a task. Delete the task instead.")]
+    public async Task A_change_racing_a_promotion_leaves_the_converted_issue_alone(string change, string message)
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var title = $"Issue {Guid.NewGuid():N}";
+        var (panelId, issueId) = await CreatePanelAndIssueAsync(org.Owner, org.OrgId, title);
+        var otherPanelId = await CreatePanelAsync(org.Owner, org.OrgId, "Doing");
+
+        Task<HttpResponseMessage> racing;
+        HttpResponseMessage promoted;
+        using (var paused = _fixture.Races.PauseCommand(WritesIssue(issueId)))
+        {
+            racing = change switch
+            {
+                "edit" => org.Admin.Client.PutAsJsonAsync($"/api/organizations/{org.OrgId}/issue-panels/{panelId}/issues/{issueId}",
+                    new { organizationId = org.OrgId, panelId, issueId, title = "Edited", notes = "n", categoryId = org.Owner.CategoryId }),
+                "move" => org.Admin.Client.PutAsJsonAsync($"/api/organizations/{org.OrgId}/issues/{issueId}/move",
+                    new { organizationId = org.OrgId, issueId, newPanelId = otherPanelId }),
+                _ => org.Admin.Client.DeleteAsync($"/api/organizations/{org.OrgId}/issue-panels/{panelId}/issues/{issueId}")
+            };
+
+            // The change passed its "converted?" check and is about to write when the promotion completes.
+            Assert.Same(paused.Reached, await Task.WhenAny(paused.Reached, racing, Task.Delay(TimeSpan.FromSeconds(30))));
+            promoted = await org.Owner.Client.PostAsJsonAsync($"/api/organizations/{org.OrgId}/issues/{issueId}/promote-to-task",
+                new { organizationId = org.OrgId, issueId, start = "2026-10-30T11:00:00.000Z", duration = 1.0, assigneeIds = new[] { org.Member.Id } });
+        }
+
+        var taskId = (await OrgTestKit.ReadJsonAsync(promoted, HttpStatusCode.Created)).GetProperty("id").GetGuid();
+        await AssertStatusAsync(await racing, HttpStatusCode.Conflict, message);
+
+        using var scope = _fixture.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var issue = await db.Issues.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(i => i.Id == issueId);
+        Assert.NotNull(issue);
+        Assert.Equal((title, (string?)null, panelId, (Guid?)taskId, false),
+            (issue!.Title, issue.Notes, issue.IssuePanelId, issue.ConvertedToTaskItemId, issue.IsDeleted));
+    }
+
     // --- Helpers ---
+
+    // An UPDATE or DELETE of this issue (SaveChanges or ExecuteUpdate/ExecuteDelete); reads don't match.
+    private static Func<DbCommand, bool> WritesIssue(Guid issueId) => command =>
+        command.CommandText.Contains("[Issues]")
+        && (command.CommandText.Contains("UPDATE ") || command.CommandText.Contains("DELETE "))
+        && command.Parameters.Cast<DbParameter>().Any(p => p.Value is Guid id && id == issueId);
 
     private static async Task AssertStatusAsync(HttpResponseMessage response, HttpStatusCode expected, string message)
     {
@@ -159,15 +244,21 @@ public sealed class OrganizationRaceTests
         Assert.Equal(message, await OrgTestKit.ReadMessageAsync(response));
     }
 
-    private static async Task<Guid> CreateIssueAsync(TestUser admin, Guid orgId, string title)
-    {
-        var panelId = (await OrgTestKit.ReadJsonAsync(
-            await admin.Client.PostAsJsonAsync($"/api/organizations/{orgId}/issue-panels", new { organizationId = orgId, name = "Backlog" }),
-            HttpStatusCode.Created)).GetProperty("id").GetGuid();
+    private static async Task<Guid> CreateIssueAsync(TestUser admin, Guid orgId, string title) =>
+        (await CreatePanelAndIssueAsync(admin, orgId, title)).IssueId;
 
-        return (await OrgTestKit.ReadJsonAsync(
+    private static async Task<(Guid PanelId, Guid IssueId)> CreatePanelAndIssueAsync(TestUser admin, Guid orgId, string title)
+    {
+        var panelId = await CreatePanelAsync(admin, orgId, "Backlog");
+        var issueId = (await OrgTestKit.ReadJsonAsync(
             await admin.Client.PostAsJsonAsync($"/api/organizations/{orgId}/issue-panels/{panelId}/issues",
                 new { organizationId = orgId, panelId, title, notes = (string?)null, categoryId = admin.CategoryId }),
             HttpStatusCode.Created)).GetProperty("id").GetGuid();
+        return (panelId, issueId);
     }
+
+    private static async Task<Guid> CreatePanelAsync(TestUser admin, Guid orgId, string name) =>
+        (await OrgTestKit.ReadJsonAsync(
+            await admin.Client.PostAsJsonAsync($"/api/organizations/{orgId}/issue-panels", new { organizationId = orgId, name }),
+            HttpStatusCode.Created)).GetProperty("id").GetGuid();
 }
