@@ -18,6 +18,7 @@ import { UiButton, UiCard, UiDialog, UiInput, UiSelect, type SelectOption } from
 import { orgService } from "@/services/orgService";
 import { sessionBound } from "@/stores/authStore";
 import { useOrgMembersStore } from "@/stores/orgMembersStore";
+import { useOrgStore } from "@/stores/orgStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useOrgPermissions } from "@/composables/useOrgPermissions";
 import { orgPagePath } from "@/components/shell/navItems";
@@ -32,6 +33,7 @@ const emit = defineEmits<{ deleted: [] }>();
 
 const perms = useOrgPermissions();
 const membersStore = useOrgMembersStore();
+const orgStore = useOrgStore();
 const uiStore = useUIStore();
 
 // --- Transfer --------------------------------------------------------------------------------
@@ -98,7 +100,8 @@ async function confirmDelete(): Promise<void> {
   deleting.value = true;
   deleteError.value = "";
   try {
-    await sessionBound(() => orgService.deleteOrganization(props.orgId));
+    // Through orgStore.runExit: the live "deleted" event may beat this answer (no second toast).
+    await orgStore.runExit(props.orgId, () => sessionBound(() => orgService.deleteOrganization(props.orgId)));
     deleteOpen.value = false;
     emit("deleted");
   } catch (error) {

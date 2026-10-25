@@ -209,8 +209,10 @@ export function installOrgLive(router: Router, options: OrgLiveOptions = {}): ()
 
   function lose(orgId: string, reason: "removed" | "left" | "deleted"): void {
     const org = orgStore.orgById(orgId);
-    if (!org) {
-      dropOrgData(orgId); // already gone here (my own leave/delete in this tab)
+    // Already gone here, or being left/deleted by this tab right now (the event beat the answer):
+    // that page drops the org and says so itself — only its data goes now (one toast, not two).
+    if (!org || (reason !== "removed" && orgStore.isExiting(orgId))) {
+      dropOrgData(orgId);
       return;
     }
     const message = lostMembershipMessage(reason, org.name, org.myRole);

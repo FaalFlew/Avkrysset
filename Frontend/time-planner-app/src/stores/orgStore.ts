@@ -80,6 +80,8 @@ function notifyMembershipLost(orgId: string, message?: string): boolean {
 }
 
 let invitationsSeq = 0;
+/** Orgs this tab is leaving or deleting right now (their live "left"/"deleted" echo is this page's own). */
+const exiting = new Set<string>();
 
 /** 404 (and a 403 that reached a membership check) means "not a member". */
 function isMissing(error: unknown): boolean {
@@ -323,13 +325,31 @@ export const useOrgStore = defineStore("orgs", {
     /** Leave an organization (not allowed for the owner). Already gone (404) counts as left. */
     async leave(orgId: string): Promise<void> {
       try {
-        await sessionBound(() => orgService.leaveOrganization(orgId));
+        await this.runExit(orgId, () => sessionBound(() => orgService.leaveOrganization(orgId)));
       } catch (error) {
         // 404: not an active member any more (left already — a double click, another tab — or
         // removed meanwhile). That is what leaving wanted: carry on as if it just happened.
         if (httpStatus(error) !== 404) throw error;
       }
       this.removeLocal(orgId);
+    },
+
+    /**
+     * Run this tab's own leave/delete of `orgId`. While it runs, `isExiting(orgId)` is true: the
+     * live event about it that may beat the answer is this page's own (it shows its own toast).
+     */
+    async runExit<T>(orgId: string, work: () => Promise<T>): Promise<T> {
+      const key = orgId.toLowerCase();
+      exiting.add(key);
+      try {
+        return await work();
+      } finally {
+        exiting.delete(key);
+      }
+    },
+
+    isExiting(orgId: string): boolean {
+      return exiting.has(orgId.toLowerCase());
     },
 
     /** Drop an org from the local state (left, deleted, removed). */

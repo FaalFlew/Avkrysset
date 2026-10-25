@@ -46,6 +46,7 @@ vi.mock("@/services/orgService", async (importOriginal) => {
       getOrganizationInvitations: vi.fn(),
       getJoinCodes: vi.fn(),
       getSelectableMembers: vi.fn(),
+      leaveOrganization: vi.fn(),
     },
   };
 });
@@ -499,6 +500,26 @@ describe("me", () => {
     last().emit("OrganizationDeleted", { organizationId: GLOBEX });
     expect(orgStore.orgs).toEqual([]);
     expect(ui.toast.message).toBe("Globex was deleted.");
+    stop();
+  });
+
+  it("the echo of my own leave that beats its answer adds no second toast", async () => {
+    const { orgStore, taskStore, ui } = await start({ role: "Member" });
+    personalApi.getTasks.mockResolvedValueOnce([restTask("a", [ME], "Member")]);
+    await taskStore.fetchTasksForRange(WEEK);
+    const told: string[] = [];
+    const stop = onMembershipLost((orgId) => void told.push(orgId));
+    const answer = deferred<void>();
+    orgApi.leaveOrganization.mockReturnValueOnce(answer.promise);
+
+    const leaving = orgStore.leave(ACME);
+    last().emit("MemberLeft", { organizationId: ACME, leftUserId: ME });
+    expect(ui.toast.isVisible).toBe(false); // the settings page says "You left Acme." itself
+    expect(told).toEqual([]);
+    expect(taskStore.tasks).toEqual([]); // its tasks leave My planner at once
+    answer.resolve();
+    await leaving;
+    expect(orgStore.orgById(ACME)).toBeUndefined();
     stop();
   });
 
