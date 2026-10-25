@@ -83,6 +83,18 @@ calendar filtered by project (one calendar catches double-bookings across projec
 - Access-token lifetime is hard-coded (15 min in `TokenService.cs`) and JWT `ClockSkew` is the 5-minute default, so expired tokens
   are accepted for up to 5 extra minutes — make the lifetime configurable and use a small ClockSkew (e.g. 30 s).
 
+### 9. Organizations — leftovers from Phase 3 reviews — SMALL
+- Rare races (end state correct, but noisy): parallel rejoin/leave both succeed and send the event twice; accepting an invitation
+  while the same new user joins by code can still return 500.
+- Same-tab session expiry redirects to plain `/login?sessionExpired=true` (`apiService`), so the way back to the page is lost on
+  every signed-in page (the other-tab case keeps it since Phase 3).
+- Activity feed is derived (Q-B): no entries for role changes, invitations or deletes, and only a task's latest update. An
+  append-only `OrganizationActivities` table would fix it (fits with Phase 4 exports).
+- Board: the panel-delete confirm counts only visible issues (the server also deletes converted ones; their tasks stay); a member
+  opening a scheduled issue reads "Change it there." though members usually can't edit that task.
+- Hosting: the SignalR connection registry is in memory (one App Service instance); scaling out needs Azure SignalR Service or a
+  backplane.
+
 ## Housekeeping
 - Move secrets from the deployed `appsettings.Secrets.json` to Azure App Settings (long-term, cleaner).
 - Confirm production doesn't use the old JWT secret that is visible in the public repo's early history.
