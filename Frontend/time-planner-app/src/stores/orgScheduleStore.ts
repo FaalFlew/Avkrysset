@@ -128,7 +128,9 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
       else pendingChanges.delete(id);
       if (pendingChanges.size === 0 && reloadWhenSettled) {
         reloadWhenSettled = false;
-        void reload();
+        // After the change's own bookkeeping (it runs right after this), so the load isn't
+        // mistaken for one that overlapped the change.
+        void Promise.resolve().then(() => reload());
       }
     };
   }
