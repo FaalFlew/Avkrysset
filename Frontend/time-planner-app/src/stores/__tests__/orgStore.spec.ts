@@ -26,6 +26,7 @@ vi.mock("@/services/orgService", () => ({
     getMyInvitations: vi.fn(),
     getMyMembership: vi.fn(),
     getOrganization: vi.fn(),
+    createOrganization: vi.fn(),
   },
 }));
 
@@ -144,6 +145,27 @@ describe("session safety", () => {
     expect(store.orgs).toEqual([]);
     expect(api.getOrganization).not.toHaveBeenCalled();
     stop();
+  });
+});
+
+describe("org list", () => {
+  it("never drops an org created while an older list request was on its way", async () => {
+    const store = useOrgStore();
+    signIn("a");
+    const stale = deferred<Organization[]>();
+    api.getMyOrganizations.mockReturnValueOnce(stale.promise);
+    const load = store.loadMine();
+
+    api.createOrganization.mockResolvedValue(org("new-org", "Newco", "Owner"));
+    await store.create({ name: "Newco" });
+    expect(store.orgs.map((o) => o.name)).toEqual(["Newco"]);
+
+    // The list from before the create arrives late; the follow-up load includes the new org.
+    api.getMyOrganizations.mockResolvedValueOnce([org("new-org", "Newco", "Owner"), org(ACME, "Acme")]);
+    stale.resolve([org(ACME, "Acme")]);
+    await load;
+    expect(store.orgs.map((o) => o.name)).toEqual(["Acme", "Newco"]);
+    expect(api.getMyOrganizations).toHaveBeenCalledTimes(2);
   });
 });
 

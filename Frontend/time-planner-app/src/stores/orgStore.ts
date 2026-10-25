@@ -39,6 +39,8 @@ const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 // Request bookkeeping (not reactive state), keyed by the session epoch so a new session never
 // joins a request of the previous one.
 let mineRequest: { epoch: number; promise: Promise<void> } | null = null;
+/** Local list changes (create, join, accept, decline, leave, removal); a list load that started before one is outdated. */
+let localChanges = 0;
 const membershipRequests = new Map<string, { epoch: number; promise: Promise<MembershipCheck> }>();
 const selectableRequests = new Map<string, { epoch: number; promise: Promise<SelectableMember[]> }>();
 
@@ -119,6 +121,8 @@ export const useOrgStore = defineStore("orgs", {
       const epoch = auth.sessionEpoch;
       if (mineRequest && mineRequest.epoch === epoch) return mineRequest.promise;
 
+      const changesAtStart = localChanges;
+      let outdated = false;
       const run = async () => {
         this.isLoading = true;
         try {
@@ -127,6 +131,12 @@ export const useOrgStore = defineStore("orgs", {
             sessionBound(() => orgService.getMyInvitations()),
           ]);
           if (auth.sessionEpoch !== epoch) return;
+          // Created/joined/accepted/left meanwhile: this answer predates it. Keep the local state
+          // and ask again (below) instead of dropping the change from the lists.
+          if (localChanges !== changesAtStart) {
+            outdated = true;
+            return;
+          }
           if (orgs.status === "fulfilled") {
             this.orgs = [...orgs.value].sort(byName);
             this.loaded = true;
@@ -142,9 +152,11 @@ export const useOrgStore = defineStore("orgs", {
         }
       };
 
-      const promise = run().finally(() => {
-        if (mineRequest?.promise === promise) mineRequest = null;
-      });
+      const promise: Promise<void> = run()
+        .finally(() => {
+          if (mineRequest?.promise === promise) mineRequest = null;
+        })
+        .then(() => (outdated && auth.sessionEpoch === epoch ? this.loadMine() : undefined));
       mineRequest = { epoch, promise };
       return promise;
     },
@@ -228,6 +240,7 @@ export const useOrgStore = defineStore("orgs", {
     /** Create an organization (I become its owner). The zone defaults to mine on the server. */
     async create(input: CreateOrganizationInput): Promise<Organization> {
       const org = await sessionBound(() => orgService.createOrganization(input));
+      localChanges += 1;
       this.upsertLocal({ ...org, myRole: org.myRole ?? "Owner" });
       return this.orgById(org.id) ?? org;
     },
@@ -260,6 +273,7 @@ export const useOrgStore = defineStore("orgs", {
 
     /** A membership I just got (join/accept): load the org into the list. */
     async adoptMembership(membership: Membership): Promise<void> {
+      localChanges += 1;
       try {
         const org = await sessionBound(() => orgService.getOrganization(membership.organizationId));
         this.upsertLocal({ ...org, myRole: org.myRole ?? membership.role });
@@ -278,6 +292,7 @@ export const useOrgStore = defineStore("orgs", {
 
     /** Drop an org from the local state (left, deleted, removed). */
     removeLocal(orgId: string) {
+      localChanges += 1;
       this.orgs = this.orgs.filter((o) => !sameId(o.id, orgId));
       const selectable = { ...this.selectable };
       delete selectable[orgId];
@@ -317,6 +332,7 @@ export const useOrgStore = defineStore("orgs", {
     },
 
     removeInvitationLocal(inviteId: string) {
+      localChanges += 1;
       this.invitations = this.invitations.filter((i) => !sameId(i.id, inviteId));
     },
 
