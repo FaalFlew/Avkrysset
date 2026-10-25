@@ -125,6 +125,21 @@ public sealed class IssueBoardApiTests
         Assert.Equal(("Final", org.Owner.CategoryId), (dto.GetProperty("title").GetString(), dto.GetProperty("categoryId").GetGuid()));
     }
 
+    [Fact]
+    public async Task Creating_an_issue_with_someone_elses_category_is_400()
+    {
+        // 400 like org tasks and issue edits. A 404 from an org endpoint reads as "you lost access" to the client.
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var panel = await CreatePanelAsync(org.Owner, org.OrgId, "Backlog");
+
+        var foreign = await org.Admin.Client.PostAsJsonAsync($"/api/organizations/{org.OrgId}/issue-panels/{panel}/issues",
+            new { organizationId = org.OrgId, panelId = panel, title = "Foreign", notes = (string?)null, categoryId = org.Owner.CategoryId });
+
+        Assert.Equal(HttpStatusCode.BadRequest, foreign.StatusCode);
+        Assert.Equal("The specified category was not found for your user.", await OrgTestKit.ReadMessageAsync(foreign));
+        Assert.Empty(Panel(await BoardAsync(org.Admin, org.OrgId), panel).GetProperty("issues").EnumerateArray());
+    }
+
     // --- Helpers ---
 
     private static async Task<Guid> CreatePanelAsync(TestUser user, Guid orgId, string name) =>
