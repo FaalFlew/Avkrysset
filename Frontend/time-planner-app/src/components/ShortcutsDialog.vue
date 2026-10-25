@@ -67,6 +67,7 @@ const GROUPS: { title: string; items: Shortcut[]; note?: string }[] = [
       { keys: [["M"]], label: "Board: move the selected card to another panel" },
       { keys: [["P"]], label: "Board: schedule the selected card as a task" },
       { keys: [["Enter"]], label: "Board: open the selected card" },
+      { keys: [["Delete"], ["Backspace"]], label: "Board: delete the selected card (with undo)" },
     ],
     note: "The number keys follow the workspace you're in.",
   },
