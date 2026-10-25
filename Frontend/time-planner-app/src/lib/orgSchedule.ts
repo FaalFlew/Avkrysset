@@ -105,8 +105,12 @@ export function assigneeBadge(
 ): { initials: string; label: string } | null {
   const assignees = task.assignees ?? [];
   if (assignees.length === 0) return null;
-  const nameOf = (a: (typeof assignees)[number]) => a.displayName || a.email || "?";
-  const initials = assignees.slice(0, assignees.length > 2 ? 1 : 2).map((a) => orgMonogram(nameOf(a)));
+  // Letters of the name; a name without any ("<>", emoji only) falls back to the email's first letter.
+  const initialsOf = (a: (typeof assignees)[number]) => {
+    const fromName = orgMonogram(a.displayName);
+    return fromName !== "•" ? fromName : orgMonogram(a.email);
+  };
+  const initials = assignees.slice(0, assignees.length > 2 ? 1 : 2).map(initialsOf);
   const more = assignees.length > 2 ? ` +${assignees.length - 1}` : "";
   const names = namesOf(task, assigneeIdsOf(task), meId);
   return { initials: `${initials.join(" ")}${more}`, label: `for ${formatNameList(names, 4)}` };
