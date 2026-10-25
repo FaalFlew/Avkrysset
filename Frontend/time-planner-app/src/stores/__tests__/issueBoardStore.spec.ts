@@ -334,3 +334,22 @@ describe("stale answers", () => {
     expect(store.board!.panels.map((p) => p.id)).toEqual(["todo", "doing"]);
   });
 });
+
+describe("live removals (open dialogs close on them)", () => {
+  it("reports what someone else deleted or scheduled, never the echo of my own delete", async () => {
+    const store = await openAcme();
+    api.deleteIssue.mockResolvedValueOnce(undefined);
+    await store.deleteIssue("i1");
+    store.applyLive({ type: "IssueDeleted", organizationId: ACME, panelId: "todo", issueId: "i1" }); // my echo
+    expect(store.lastLiveRemoval).toBeNull();
+
+    store.applyLive({ type: "IssueUpdated", organizationId: ACME, issue: issue("i2", "todo", 2, { convertedToTaskId: "t9" }) });
+    expect(store.lastLiveRemoval).toEqual({ panels: [], issues: [{ id: "i2", title: "Issue i2", reason: "scheduled" }] });
+
+    store.applyLive({ type: "PanelDeleted", organizationId: ACME, panelId: "doing" });
+    expect(store.lastLiveRemoval).toEqual({
+      panels: [{ id: "doing", name: "Doing" }],
+      issues: [{ id: "i3", title: "Issue i3", reason: "deleted" }],
+    });
+  });
+});

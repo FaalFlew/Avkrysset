@@ -41,6 +41,22 @@ import type { Task } from "@/types";
 import type { Issue, IssueBoard, IssueBoardPanel, IssueInput, IssuePanel, PromoteIssueInput } from "@/types/org";
 
 export const BOARD_LOAD_ERROR = "Couldn't load the board.";
+
+/** Panels and issues a live event took off the board, and why. */
+export interface LiveRemoval {
+  panels: { id: string; name: string }[];
+  issues: { id: string; title: string; reason: "deleted" | "scheduled" }[];
+}
+
+function liveRemovalOf(before: IssueBoard, after: IssueBoard, event: OrgEvent): LiveRemoval | null {
+  const panels = before.panels.filter((p) => !findPanel(after, p.id)).map((p) => ({ id: p.id, name: p.name }));
+  const reason = event.type === "IssueUpdated" && event.issue.convertedToTaskId ? "scheduled" : "deleted";
+  const issues = before.panels
+    .flatMap((p) => p.issues)
+    .filter((i) => !findIssue(after, i.id))
+    .map((i) => ({ id: i.id, title: i.title, reason: reason as LiveRemoval["issues"][number]["reason"] }));
+  return panels.length > 0 || issues.length > 0 ? { panels, issues } : null;
+}
 const ISSUE_GONE = "That issue no longer exists.";
 
 const sameId = (a: string | null | undefined, b: string | null | undefined) =>
@@ -70,6 +86,11 @@ export const useIssueBoardStore = defineStore("issueBoard", {
     loadError: null as string | null,
     /** Issues with a change in flight. */
     busy: {} as Record<string, true>,
+    /**
+     * What the last live event took off the board (someone else deleted a panel or an issue, or
+     * scheduled an issue while "Show scheduled" is off): open dialogs for those close (the view).
+     */
+    lastLiveRemoval: null as LiveRemoval | null,
   }),
 
   getters: {
@@ -94,6 +115,7 @@ export const useIssueBoardStore = defineStore("issueBoard", {
       this.isLoading = false;
       this.loadError = null;
       this.busy = {};
+      this.lastLiveRemoval = null;
     },
 
     /** Show `orgId`'s board: keeps a cached board of the same org (and session) while it refreshes. */
@@ -471,8 +493,10 @@ export const useIssueBoardStore = defineStore("issueBoard", {
         reloadWhenIdle = true;
         return;
       }
+      const removal = liveRemovalOf(this.board, next, event);
       this.board = next;
       mutations += 1; // a board load in flight may predate this event: it is asked again
+      if (removal) this.lastLiveRemoval = removal;
     },
   },
 });

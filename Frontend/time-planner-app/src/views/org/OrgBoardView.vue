@@ -313,6 +313,37 @@ async function confirmDeletePanel(panel: IssueBoardPanel): Promise<void> {
   (target ?? document.querySelector<HTMLElement>("#main [data-page-heading]"))?.focus();
 }
 
+// Someone else deleted (or scheduled) what an open dialog is about (live update): close it and say why.
+watch(
+  () => store.lastLiveRemoval,
+  (removal) => {
+    if (!removal) return;
+    const gonePanel = (id: string | null | undefined) => removal.panels.find((p) => sameId(p.id, id));
+    const goneIssue = (id: string | null | undefined) => removal.issues.find((i) => sameId(i.id, id));
+    const issueMessage = (gone: { title: string; reason: "deleted" | "scheduled" }) =>
+      `${quoted(gone.title)} was ${gone.reason === "scheduled" ? "scheduled" : "deleted"} by someone else.`;
+    let message: string | null = null;
+    if (issueDialogOpen.value) {
+      const panel = issueDialogMode.value === "create" ? gonePanel(dialogPanelId.value) : undefined;
+      const issue = issueDialogMode.value !== "create" ? goneIssue(dialogIssue.value?.id) : undefined;
+      if (panel) message = `“${panel.name}” was deleted by someone else.`;
+      else if (issue) message = issueMessage(issue);
+      if (message) issueDialogOpen.value = false;
+    }
+    const promoted = promoteOpen.value ? goneIssue(promoteIssue.value?.id) : undefined;
+    if (promoted) {
+      promoteOpen.value = false;
+      message ??= issueMessage(promoted);
+    }
+    const renamed = panelDialogOpen.value && panelDialogPanel.value ? gonePanel(panelDialogPanel.value.id) : undefined;
+    if (renamed) {
+      panelDialogOpen.value = false;
+      message ??= `“${renamed.name}” was deleted by someone else.`;
+    }
+    if (message) ui.showToast(message, "info");
+  }
+);
+
 // The dialogs belong to the session they were opened in.
 onSessionChange(() => {
   issueDialogOpen.value = false;
