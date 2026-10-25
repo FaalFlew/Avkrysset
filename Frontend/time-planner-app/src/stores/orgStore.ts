@@ -19,6 +19,7 @@ import { orgService } from "@/services/orgService";
 import { onForbidden, onOrganizationNotFound } from "@/services/apiService";
 import { apiErrorMessage, httpStatus, isSessionChangedError } from "@/lib/apiErrors";
 import type { MembershipCheck } from "@/lib/orgAccess";
+import { applyOrgListEvent, type OrgEvent } from "@/lib/orgEvents";
 import type {
   CreateOrganizationInput,
   Invitation,
@@ -46,27 +47,39 @@ let localChanges = 0;
 const membershipRequests = new Map<string, { epoch: number; promise: Promise<MembershipCheck> }>();
 const selectableRequests = new Map<string, { epoch: number; promise: Promise<SelectableMember[]> }>();
 
-type MembershipLostListener = (orgId: string) => void;
+/**
+ * Told about a membership that is gone. `message` is what to tell the user (a live event: "You were
+ * removed from Acme."); without one, the page says "You're not a member of that organization."
+ * Return `true` when the user was told (OrgLayout of that org: toast + /orgs); anything else
+ * means "not told".
+ */
+type MembershipLostListener = (orgId: string, message?: string) => unknown;
 const membershipLostListeners = new Set<MembershipLostListener>();
 
 /**
- * Be told when a membership turns out to be gone (a re-check after a 403, or a self event later in
- * 3G): OrgLayout uses it to leave the org's pages. Returns the unsubscribe function.
+ * Be told when a membership turns out to be gone (a re-check after a 403, a list reload that no
+ * longer has the org, or a live event): OrgLayout uses it to leave the org's pages, the live
+ * updates (useOrgLive) to drop the org's data. Returns the unsubscribe function.
  */
 export function onMembershipLost(listener: MembershipLostListener): () => void {
   membershipLostListeners.add(listener);
   return () => membershipLostListeners.delete(listener);
 }
 
-function notifyMembershipLost(orgId: string): void {
+/** Tell every listener; true when one of them told the user. */
+function notifyMembershipLost(orgId: string, message?: string): boolean {
+  let told = false;
   for (const listener of [...membershipLostListeners]) {
     try {
-      listener(orgId);
+      if (listener(orgId, message) === true) told = true;
     } catch (error) {
       console.error("Membership listener failed:", error);
     }
   }
+  return told;
 }
+
+let invitationsSeq = 0;
 
 /** 404 (and a 403 that reached a membership check) means "not a member". */
 function isMissing(error: unknown): boolean {
@@ -124,6 +137,7 @@ export const useOrgStore = defineStore("orgs", {
       if (mineRequest && mineRequest.epoch === epoch) return mineRequest.promise;
 
       const changesAtStart = localChanges;
+      const knownAtStart = new Set(this.orgs.map((o) => o.id.toLowerCase()));
       let outdated = false;
       const run = async () => {
         this.isLoading = true;
@@ -140,9 +154,20 @@ export const useOrgStore = defineStore("orgs", {
             return;
           }
           if (orgs.status === "fulfilled") {
-            this.orgs = [...orgs.value].sort(byName);
+            const before = this.orgs;
+            const listed = (id: string) => orgs.value.some((o) => sameId(o.id, id));
+            // An org confirmed by a membership check after this request left (OrgLayout opening
+            // it) is newer than this answer: keep it.
+            const newer = before.filter((o) => !knownAtStart.has(o.id.toLowerCase()) && !listed(o.id));
+            this.orgs = [...orgs.value, ...newer].sort(byName);
             this.loaded = true;
             this.loadError = null;
+            // An org I listed is gone from the server's list (removed or deleted while offline, left
+            // in another tab): its pages and data must not stay up as if nothing happened.
+            for (const lost of before.filter((o) => knownAtStart.has(o.id.toLowerCase()) && !listed(o.id))) {
+              this.removeLocal(lost.id);
+              notifyMembershipLost(lost.id);
+            }
           } else if (!isSessionChangedError(orgs.reason)) {
             this.loadError = apiErrorMessage(orgs.reason, ORGS_LOAD_ERROR);
           }
@@ -238,11 +263,14 @@ export const useOrgStore = defineStore("orgs", {
       return promise;
     },
 
-    /** The membership is gone: drop the org and tell OrgLayout (toast + leave its pages). */
-    handleMembershipLost(orgId: string) {
+    /**
+     * The membership is gone: drop the org and tell OrgLayout (toast + leave its pages). `message`
+     * says why (a live event). Returns true when a listener told the user.
+     */
+    handleMembershipLost(orgId: string, message?: string): boolean {
       const known = !!this.orgById(orgId);
       this.removeLocal(orgId);
-      if (known) notifyMembershipLost(orgId);
+      return known ? notifyMembershipLost(orgId, message) : false;
     },
 
     /** Create an organization (I become its owner). The zone defaults to mine on the server. */
@@ -364,6 +392,48 @@ export const useOrgStore = defineStore("orgs", {
     removeInvitationLocal(inviteId: string) {
       localChanges += 1;
       this.invitations = this.invitations.filter((i) => !sameId(i.id, inviteId));
+    },
+
+    /**
+     * My invitation inbox again (live event MyInvitationsChanged). Only the newest answer is
+     * applied; failures are quiet (the list stays as it was).
+     */
+    async reloadInvitations(): Promise<void> {
+      if (!useAuthStore().isAuthenticated) return;
+      const seq = ++invitationsSeq;
+      try {
+        const invitations = await sessionBound(() => orgService.getMyInvitations());
+        if (seq !== invitationsSeq) return;
+        this.invitations = invitations.filter((i) => i.status === "Pending");
+      } catch (error) {
+        if (!isSessionChangedError(error)) console.warn("Couldn't refresh the invitations:", error);
+      }
+    },
+
+    /**
+     * A live event (useOrgLive): name, zone, colour and owner of an org I list (never my role or
+     * the codes, which the payload doesn't carry), and the assignee pickers' cached members.
+     * My own role and lost memberships go through setRole / handleMembershipLost.
+     */
+    applyLive(event: OrgEvent) {
+      const orgs = applyOrgListEvent(this.orgs, event);
+      if (orgs !== this.orgs) {
+        localChanges += 1; // a list request in flight predates this
+        this.orgs = [...orgs];
+      }
+      const orgId = event.type === "MyInvitationsChanged" ? null : event.organizationId;
+      const cached = orgId ? this.selectable[orgId] : undefined;
+      if (!orgId || !cached) return;
+      let next = cached;
+      if (event.type === "MemberJoined" && event.membership.status === "Active") {
+        const m = event.membership;
+        if (!cached.some((s) => sameId(s.userId, m.userId))) {
+          next = [...cached, { userId: m.userId, userEmail: m.userEmail, displayName: m.displayName }];
+        }
+      } else if (event.type === "MemberLeft" || event.type === "MemberRemoved") {
+        next = cached.filter((s) => !sameId(s.userId, event.userId));
+      }
+      if (next.length !== cached.length) this.selectable = { ...this.selectable, [orgId]: next };
     },
 
     /** Assignable (active) members of an org, cached per session; `force` refetches. O/A only. */

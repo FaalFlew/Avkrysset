@@ -202,7 +202,7 @@ export function normalizeIssue(raw: unknown): Issue {
   };
 }
 
-function normalizePanel(raw: unknown): IssuePanel {
+export function normalizePanel(raw: unknown): IssuePanel {
   const p = (raw ?? {}) as Raw;
   return { id: str(p.id), name: str(p.name), organizationId: str(p.organizationId) };
 }

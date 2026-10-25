@@ -36,6 +36,7 @@ import {
   withoutScheduled,
 } from "@/lib/board";
 import { displayTitle } from "@/lib/plannerFormat";
+import { applyBoardEvent, eventOrgId, issueIdOf, type OrgEvent } from "@/lib/orgEvents";
 import type { Task } from "@/types";
 import type { Issue, IssueBoard, IssueBoardPanel, IssueInput, IssuePanel, PromoteIssueInput } from "@/types/org";
 
@@ -449,6 +450,29 @@ export const useIssueBoardStore = defineStore("issueBoard", {
     requireOrg(): string {
       if (!this.orgId) throw new Error("No organization board is open.");
       return this.orgId;
+    },
+
+    // ------------------------------------------------------------------ live events (3G)
+
+    /**
+     * A board event from the organization hub (useOrgLive), applied with lib/orgEvents
+     * applyBoardEvent ("Show scheduled" decides whether a promoted issue stays with its badge).
+     * My own changes echo back and are absorbed (same state → nothing happens). An event for an
+     * issue with a change of mine in flight that disagrees with the screen is held back and the
+     * board is refetched once my changes settled, so a card never jumps back and forth.
+     */
+    applyLive(event: OrgEvent) {
+      if (!this.board || !this.orgId || this.epoch !== useAuthStore().sessionEpoch) return;
+      if (!sameId(eventOrgId(event), this.orgId)) return;
+      const next = applyBoardEvent(this.board, event, { includeScheduled: this.includeScheduled });
+      if (next === this.board || !next) return;
+      const issueId = issueIdOf(event);
+      if (issueId && this.isBusy(issueId)) {
+        reloadWhenIdle = true;
+        return;
+      }
+      this.board = next;
+      mutations += 1; // a board load in flight may predate this event: it is asked again
     },
   },
 });

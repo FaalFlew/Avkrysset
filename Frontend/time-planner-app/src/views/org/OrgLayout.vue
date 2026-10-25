@@ -9,18 +9,22 @@
  *   signed out → nothing (skeleton): the session-end redirect (App.vue) is taking the page to the
  *              login page with this URL as the way back; a toast or replace('/orgs') would cancel it
  * A cached membership renders at once and is re-checked in the background; a membership that
- * turns out to have ended (that re-check, or one after a 403 / 404 "Organization not found.")
+ * turns out to have ended (that re-check, one after a 403 / 404 "Organization not found.", a list
+ * reload without the org, or a live event — which says why: "You were removed from Acme.")
  * leaves the same way.
- * Owns the document title on org pages: "{page} · {org} · Time Planner".
+ * Owns the document title on org pages: "{page} · {org} · Time Planner", and the "Live updates
+ * paused" pill (the organization hub has been disconnected for 10 s).
  */
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
+import { WifiOff } from "lucide-vue-next";
 import UiErrorState from "@/components/ui/UiErrorState.vue";
 import UiSkeleton from "@/components/ui/UiSkeleton.vue";
 import { useAuthStore } from "@/stores/authStore";
 import { onMembershipLost, useOrgStore } from "@/stores/orgStore";
 import { useUIStore } from "@/stores/uiStore";
 import { decideOrgAccess, NOT_A_MEMBER_MESSAGE, ORGS_PATH, orgDocumentTitle } from "@/lib/orgAccess";
+import { liveUpdatesPaused } from "@/services/orgHub";
 
 const SLOW_HINT_DELAY_MS = 3000;
 
@@ -49,8 +53,8 @@ function stopSlowHint(): void {
   showSlowHint.value = false;
 }
 
-function leave(message: string): void {
-  uiStore.showToast(message, "error");
+function leave(message: string, type: "error" | "info" = "error"): void {
+  uiStore.showToast(message, type);
   void router.replace(ORGS_PATH).catch(() => undefined);
 }
 
@@ -97,10 +101,13 @@ function retry(): void {
 
 watch(orgId, () => void check(), { immediate: true });
 
-const stopLostListener = onMembershipLost((lostId) => {
-  if (state.value !== "active" || lostId.toLowerCase() !== orgId.value.toLowerCase()) return;
+// A live event says why ("You were removed from Acme."); a re-check or a list reload doesn't.
+const stopLostListener = onMembershipLost((lostId, message) => {
+  if (state.value !== "active" || lostId.toLowerCase() !== orgId.value.toLowerCase()) return false;
   checkSeq += 1;
-  leave(NOT_A_MEMBER_MESSAGE);
+  if (message) leave(message, "info");
+  else leave(NOT_A_MEMBER_MESSAGE);
+  return true;
 });
 
 onBeforeUnmount(() => {
@@ -113,9 +120,23 @@ watchEffect(() => {
   if (!route.params.orgId) return;
   document.title = orgDocumentTitle(route.meta.title, org.value?.name);
 });
+
+/** The live connection has been down for 10 s (services/orgHub.ts): what's shown may be behind. */
+const showPaused = computed(() => state.value === "active" && liveUpdatesPaused.value);
 </script>
 
 <template>
+  <!-- Persistent live region, so the pill is announced once when it appears (not interactive). -->
+  <div class="org-live" role="status" aria-live="polite" data-overlay-ignore>
+    <Transition name="org-live">
+      <p v-if="showPaused" class="org-live__pill">
+        <WifiOff :size="14" aria-hidden="true" />
+        <span>Live updates paused</span>
+        <span class="org-live__more">· reconnecting…</span>
+      </p>
+    </Transition>
+  </div>
+
   <RouterView v-if="state === 'active'" :key="orgId" />
 
   <div v-else-if="state === 'error'" class="org-layout__state">
@@ -163,5 +184,65 @@ watchEffect(() => {
   font-size: var(--fs-13);
   line-height: var(--lh-13);
   color: var(--text-secondary);
+}
+
+/* "Live updates paused": bottom left of the main column, clear of the centred toast and of the
+   phone FAB (bottom right). Not interactive. */
+.org-live {
+  position: fixed;
+  left: var(--space-4);
+  bottom: var(--toast-offset);
+  z-index: var(--z-sticky);
+  max-width: calc(100vw - 2 * var(--space-4) - 72px);
+  pointer-events: none;
+}
+.org-live__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: 100%;
+  padding: var(--space-1-5) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background-color: var(--bg-raised);
+  box-shadow: var(--shadow-sm);
+  font-size: var(--fs-13);
+  line-height: var(--lh-13);
+  color: var(--text-secondary);
+}
+.org-live__pill svg {
+  flex: none;
+  color: var(--warning-text);
+}
+@media (max-width: 767.98px) {
+  .org-live__more {
+    display: none;
+  }
+}
+.org-live-enter-active,
+.org-live-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.org-live-enter-from,
+.org-live-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .org-live-enter-active,
+  .org-live-leave-active {
+    transition: none;
+  }
+}
+</style>
+
+<style>
+/* Next to the sidebar/rail (≥ 768px). */
+@media (min-width: 768px) {
+  body:has(.app-shell--expanded) .org-live {
+    left: calc(var(--sidebar-w) + 1px + var(--space-4));
+  }
+  body:has(.app-shell--rail) .org-live {
+    left: calc(var(--rail-w) + 1px + var(--space-4));
+  }
 }
 </style>

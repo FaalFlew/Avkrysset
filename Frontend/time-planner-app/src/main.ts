@@ -14,6 +14,7 @@ import router from "./router";
 import { setupTaskStoreSubscribers } from "./stores/taskStore";
 import { setupOrgStoreSubscribers } from "./stores/orgStore";
 import { syncSessionAcrossTabs } from "./stores/authStore";
+import { installOrgLive } from "./composables/useOrgLive";
 import { initTheme } from "./composables/useTheme";
 
 // Sync the theme singleton with what the pre-paint script in index.html already applied.
@@ -29,6 +30,9 @@ setupTaskStoreSubscribers();
 
 // Organizations: load after sign-in, reset on session change, re-check a membership on 403.
 setupOrgStoreSubscribers();
+
+// Live organization updates (SignalR, loaded only for signed-in users with an organization).
+installOrgLive(router);
 
 // Follow logouts / token refreshes of other tabs (they share the tokens in localStorage).
 syncSessionAcrossTabs();

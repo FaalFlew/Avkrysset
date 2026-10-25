@@ -17,6 +17,7 @@ import { sessionBound, useAuthStore } from "./authStore";
 import { useOrgStore } from "./orgStore";
 import { orgService } from "@/services/orgService";
 import { apiErrorMessage, httpStatus, isSessionChangedError } from "@/lib/apiErrors";
+import { applyMembersEvent, type OrgEvent } from "@/lib/orgEvents";
 import type { AssignableRole, Invitation, InviteInput, JoinCodes, Membership, Organization } from "@/types/org";
 
 export const MEMBERS_LOAD_ERROR = "Couldn't load the members.";
@@ -266,6 +267,45 @@ export const useOrgMembersStore = defineStore("orgMembers", () => {
     return org;
   }
 
+  // ------------------------------------------------------------------ live events (3G)
+  let invitationsSeq = 0;
+
+  /**
+   * The pending invitations again (live InvitationsChanged: invite, rescind, accept, decline).
+   * Owner/Admin only; the newest answer wins; failures land in `invitationsError`.
+   */
+  async function refreshInvitations(id: string): Promise<void> {
+    if (!isCurrent(id)) return;
+    const seq = ++invitationsSeq;
+    const epoch = auth.sessionEpoch;
+    try {
+      const list = await sessionBound(() => orgService.getOrganizationInvitations(id));
+      if (seq !== invitationsSeq || !isCurrent(id) || auth.sessionEpoch !== epoch) return;
+      invitations.value = list;
+      invitationsError.value = null;
+    } catch (e) {
+      if (isSessionChangedError(e) || seq !== invitationsSeq || !isCurrent(id)) return;
+      invitationsError.value = apiErrorMessage(e, INVITATIONS_LOAD_ERROR);
+    }
+  }
+
+  /**
+   * A member event from the organization hub (useOrgLive), applied with lib/orgEvents
+   * applyMembersEvent: Owner/Admin keep former members as Left/Removed, members only list active
+   * ones. Idempotent, so the echo of my own optimistic change is absorbed.
+   */
+  function applyLive(event: OrgEvent): void {
+    if (!orgId.value || !loaded.value) return;
+    const role = orgStore.roleIn(orgId.value);
+    const next = applyMembersEvent(members.value, event, {
+      orgId: orgId.value,
+      manage: role === "Owner" || role === "Admin",
+    });
+    if (next === members.value) return;
+    members.value = [...next];
+    localChanges += 1; // a list request in flight predates this event: it is asked again
+  }
+
   /** My status message (≤ 150 characters; empty clears it). Updates my row when the list is loaded. */
   async function updateMyStatus(id: string, meId: string | null, statusMessage: string | null): Promise<void> {
     const message = statusMessage?.trim() || null;
@@ -295,5 +335,7 @@ export const useOrgMembersStore = defineStore("orgMembers", () => {
     rescind,
     regenerateCodes,
     updateMyStatus,
+    refreshInvitations,
+    applyLive,
   };
 });

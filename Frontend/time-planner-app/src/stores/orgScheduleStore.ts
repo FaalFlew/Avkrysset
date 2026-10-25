@@ -17,6 +17,8 @@
 // assignees (when I may assign) through orgService. Overlaps never block (Q3); after a drag or a
 // paste the toast mentions loaded tasks that share an assignee.
 // After every successful change taskStore.syncPersonalCopy() keeps My planner in step (D7).
+// Live task events (3G, applyLive) keep the schedule current; the echo of my own change is
+// absorbed (upsert by id) and never makes a task jump while that change is still in flight.
 
 import { defineStore } from "pinia";
 import { ref, watch } from "vue";
@@ -40,6 +42,7 @@ import {
 } from "@/lib/orgSchedule";
 import { ownCategoryId } from "@/lib/taskClipboard";
 import { readLastCategory } from "@/lib/lastCategory";
+import { applyScheduleEvent, isTaskEvent, taskIdOf, type OrgEvent } from "@/lib/orgEvents";
 import { apiErrorMessage, isBadRequest, isConflict, isForbidden, isNotFound, isSessionChangedError } from "@/lib/apiErrors";
 import { displayTitle, formatMoveAnnouncement } from "@/lib/plannerFormat";
 import {
@@ -100,8 +103,47 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
   /** Changes so far (optimistic ones count when applied and again when settled). */
   let mutations = 0;
 
+  // Live events (3G) next to optimistic changes: my own changes echo back. An event for a task
+  // with a change of mine still in flight is not applied when it disagrees with what is on screen
+  // (it may be the echo of an older step: applying it would make the task jump back and forth);
+  // the schedule is refetched once those changes settled instead. Tasks deleted here or by an
+  // event never come back from a late event.
+  /** Task id → number of my changes in flight. */
+  const pendingChanges = new Map<string, number>();
+  let reloadWhenSettled = false;
+  const deletedIds = new Set<string>();
+  const MAX_DELETED_IDS = 500;
+  /** Bumped by reset(): a change of the previous session/org never touches the new bookkeeping. */
+  let generation = 0;
+
+  function beginChange(id: string): () => void {
+    pendingChanges.set(id, (pendingChanges.get(id) ?? 0) + 1);
+    const gen = generation;
+    let done = false;
+    return () => {
+      if (done || gen !== generation) return;
+      done = true;
+      const left = (pendingChanges.get(id) ?? 1) - 1;
+      if (left > 0) pendingChanges.set(id, left);
+      else pendingChanges.delete(id);
+      if (pendingChanges.size === 0 && reloadWhenSettled) {
+        reloadWhenSettled = false;
+        void reload();
+      }
+    };
+  }
+
+  function rememberDeleted(id: string): void {
+    deletedIds.add(id);
+    if (deletedIds.size > MAX_DELETED_IDS) deletedIds.delete(deletedIds.values().next().value!);
+  }
+
   function reset(): void {
     requestSeq += 1; // whatever is in flight belongs to the old session
+    generation += 1;
+    pendingChanges.clear();
+    reloadWhenSettled = false;
+    deletedIds.clear();
     orgId.value = null;
     range.value = null;
     memberId.value = null;
@@ -248,6 +290,7 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
     const previous = find(updated.id);
     putLocal(next);
     mutations += 1;
+    const settle = beginChange(next.id);
     try {
       await sessionBound(() =>
         orgService.updateOrganizationTask(org, next.id, {
@@ -268,6 +311,8 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
       }
       refreshAfterRejection(e);
       return fail(apiErrorMessage(e, "Couldn't save the task."), isBadRequest(e) ? options.errorAction : undefined);
+    } finally {
+      settle();
     }
     mutations += 1;
     syncPersonal(next);
@@ -336,6 +381,7 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
     const next: Task = { ...previous, ...task, assignees };
     putLocal(next);
     mutations += 1;
+    const settle = beginChange(task.id);
     try {
       await sessionBound(() => orgService.setTaskAssignees(org, task.id, assigneeIds));
     } catch (e) {
@@ -344,6 +390,8 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
       refreshAfterRejection(e);
       ui.showToast(apiErrorMessage(e, "Couldn't change who the task is for."), "error", 4000, { key });
       return false;
+    } finally {
+      settle();
     }
     mutations += 1;
     syncPersonal(next);
@@ -470,12 +518,15 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
     const index = tasks.value.findIndex((t) => t.id === id);
     if (index !== -1) tasks.value.splice(index, 1);
     mutations += 1;
+    const settle = beginChange(id);
 
     const epoch = auth.sessionEpoch;
     const key = ORG_TOAST_KEYS.delete(id);
     const deleted: Promise<boolean> = sessionBound(() => orgService.deleteOrganizationTask(org, id)).then(
       () => {
         mutations += 1;
+        rememberDeleted(id);
+        settle();
         useTaskStore().removePersonalCopy(id);
         ui.dismissToast(key);
         return true;
@@ -484,6 +535,7 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
         if (isSessionChangedError(e)) return false;
         console.error(e);
         if (index !== -1 && isCurrentOrg(org) && !find(id)) tasks.value.splice(Math.min(index, tasks.value.length), 0, original);
+        settle();
         refreshAfterRejection(e);
         ui.showToast(apiErrorMessage(e, "Couldn't delete the task."), "error", 4000, { key });
         return false;
@@ -523,6 +575,33 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
     );
   }
 
+  // ------------------------------------------------------------------ live events (3G)
+  /**
+   * A task event from the organization hub (useOrgLive). Applied when it is about the shown org
+   * (lib/orgEvents applyScheduleEvent: week, member filter, members see only their own tasks);
+   * held back while a change of mine to that task is in flight and the event disagrees with the
+   * screen (refetched once it settled); ignored for a task deleted meanwhile.
+   */
+  function applyLive(event: OrgEvent): void {
+    if (!orgId.value || !isTaskEvent(event) || !isCurrentOrg(event.organizationId)) return;
+    const id = taskIdOf(event)!;
+    if (event.type !== "TaskDeleted" && deletedIds.has(id)) return;
+    const viewer = { meId: meId.value, role: useOrgStore().roleIn(orgId.value) };
+    const next = applyScheduleEvent(
+      { orgId: orgId.value, range: range.value, memberId: memberId.value, tasks: tasks.value },
+      event,
+      viewer
+    );
+    if (event.type === "TaskDeleted") rememberDeleted(id);
+    if (next === tasks.value) return;
+    if (pendingChanges.has(id)) {
+      reloadWhenSettled = true;
+      return;
+    }
+    tasks.value = next as Task[];
+    mutations += 1; // a load in flight may predate this event: it is asked again
+  }
+
   return {
     orgId,
     range,
@@ -533,6 +612,7 @@ export const useOrgScheduleStore = defineStore("orgSchedule", () => {
     load,
     reload,
     reset,
+    applyLive,
     capabilitiesOf,
     readOnlyMessage,
     update,

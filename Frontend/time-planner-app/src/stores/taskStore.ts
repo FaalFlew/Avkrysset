@@ -756,6 +756,18 @@ export const useTaskStore = defineStore("tasks", {
     },
 
     /**
+     * My membership of an organization ended (removed, left, org deleted — 3G): its tasks are no
+     * longer part of My planner (the server's PlannerScope only counts active memberships).
+     */
+    dropOrganizationTasks(orgId: string) {
+      const other = (t: Task) => (t.organizationId ?? "").toLowerCase() !== orgId.toLowerCase();
+      const before = this.tasks.length + this.todayTasks.length;
+      this.tasks = this.tasks.filter(other);
+      this.todayTasks = this.todayTasks.filter(other);
+      if (this.tasks.length + this.todayTasks.length !== before) taskMutations += 1;
+    },
+
+    /**
      * Undo of a deleted org task: re-create it in its organization — with the same assignees
      * when I may (re)assign, else as my own org task. It gets a new id, and its category if it is
      * mine, else one of mine (another admin's category would be refused on create).
@@ -779,8 +791,9 @@ export const useTaskStore = defineStore("tasks", {
           )
         );
         taskMutations += 1;
-        this.tasks.push(created);
-        if (this.isInTodayList(created)) this.todayTasks.push(created);
+        // Upsert: its live TaskCreated may have put it here already (3G).
+        upsertOrRemove(this.tasks, created, true);
+        if (this.isInTodayList(created)) upsertOrRemove(this.todayTasks, created, true);
         return created;
       } catch (error) {
         if (isSessionChangedError(error)) return null;
