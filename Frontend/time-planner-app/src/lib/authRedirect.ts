@@ -4,7 +4,9 @@
 // - An invitation link opened while signed out is remembered in localStorage
 //   (`tp-pending-invitation` = { token, savedAt }) for 7 days, so the flow survives creating an
 //   account and confirming the email (which loses the `redirect` query): the next sign-in without
-//   an explicit redirect lands on `/invitations/:token`.
+//   an explicit redirect lands on `/invitations/:token`. Only the NEXT sign-in: it is consumed
+//   then (and the landing page drops it once it has been shown signed in), so later sign-ins on
+//   the device — maybe another account's — are not redirected.
 
 import { nowInstant, now, tryParseApiInstant } from "@/lib/datetime";
 import type { LocationQueryValue } from "vue-router";
@@ -98,15 +100,16 @@ export function readPendingInvitation(storage: StorageLike | null = defaultStora
 
 /**
  * Where a successful sign-in goes: the safe `?redirect=`, else a pending invitation, else the
- * planner.
+ * planner. Call it once per sign-in: it consumes the pending invitation (used or not).
  */
 export function postLoginPath(
   redirect: LocationQueryValue | LocationQueryValue[] | undefined,
   storage: StorageLike | null = defaultStorage(),
   nowMs: number = now()
 ): string {
+  const token = readPendingInvitation(storage, nowMs);
+  if (token) clearPendingInvitation(storage);
   const safe = safeRedirect(redirect);
   if (safe) return safe;
-  const token = readPendingInvitation(storage, nowMs);
   return token ? invitationPath(token) : "/";
 }

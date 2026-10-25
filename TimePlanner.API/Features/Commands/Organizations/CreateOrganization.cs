@@ -55,15 +55,37 @@ public class CreateOrganizationCommandHandler : IRequestHandler<CreateOrganizati
         var nameExists = await _context.Organizations.AnyAsync(o => o.Name == request.Name, cancellationToken);
         if (nameExists)
         {
-            throw new ConflictException($"An organization with the name '{request.Name}' already exists.");
+            throw DuplicateName(request.Name);
         }
 
+        try
+        {
+            return OrganizationDtoMapper.For(await CreateWithOwnerAsync(request, userId.Value, cancellationToken), OrganizationRoles.Owner);
+        }
+        catch (DbUpdateException ex) when (DbErrors.IsUniqueViolation(ex))
+        {
+            // Created by someone else at the same moment (the unique name index). Any other unique violation
+            // (a join code collision) stays an error.
+            if (!await _context.Organizations.AnyAsync(o => o.Name == request.Name, cancellationToken))
+            {
+                throw;
+            }
+
+            throw DuplicateName(request.Name);
+        }
+    }
+
+    public static ConflictException DuplicateName(string name) =>
+        new($"An organization with the name '{name}' already exists.");
+
+    private async Task<Organization> CreateWithOwnerAsync(CreateOrganizationCommand request, Guid userId, CancellationToken cancellationToken)
+    {
         // The transaction ensures that creating the organization and adding the creator as the Owner
         // is an "all or nothing" atomic operation. It runs inside the context's retrying execution strategy
         // (EnableRetryOnFailure rejects a user-initiated transaction outside of it); a retry starts over
         // with an empty change tracker, and disposing an uncommitted transaction rolls it back.
         var strategy = _context.Database.CreateExecutionStrategy();
-        var organization = await strategy.ExecuteAsync(async () =>
+        return await strategy.ExecuteAsync(async () =>
         {
             _context.ChangeTracker.Clear();
             await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
@@ -71,7 +93,7 @@ public class CreateOrganizationCommandHandler : IRequestHandler<CreateOrganizati
             var organization = new Organization
             {
                 Name = request.Name,
-                OwnerId = userId.Value,
+                OwnerId = userId,
                 TimeZoneId = request.TimeZoneId ?? "UTC",
                 // Set codes to expire in 7 days by default.
                 MemberJoinCode = GenerateJoinCode(),
@@ -86,7 +108,7 @@ public class CreateOrganizationCommandHandler : IRequestHandler<CreateOrganizati
             var membership = new OrganizationMembership
             {
                 OrganizationId = organization.Id,
-                UserId = userId.Value,
+                UserId = userId,
                 Role = OrganizationRoles.Owner,
                 Status = MembershipStatus.Active
             };
@@ -96,8 +118,6 @@ public class CreateOrganizationCommandHandler : IRequestHandler<CreateOrganizati
             await transaction.CommitAsync(cancellationToken);
             return organization;
         });
-
-        return OrganizationDtoMapper.For(organization, OrganizationRoles.Owner);
     }
 
     private static string GenerateJoinCode()

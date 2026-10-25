@@ -10,8 +10,16 @@
 //   the grid; otherwise right after the focused task (start = its end); otherwise the copied
 //   task's time of day on the selected day.
 // - Duplicates keep the wall-clock time (09:00 stays 09:00 across a DST change).
+// - Org schedule (§8 Q-C): a copy remembers its organization and assignees. Pasting (or
+//   duplicating) into org X's schedule creates an org task in X, never a personal one: Owner/Admin
+//   assign it to the copied assignees when the copy came from X (still active members), else to the
+//   member the schedule is filtered to, else to themselves; a Member always gets it themselves
+//   (`/tasks/personal`). Same category rule as personal copies, no template (org endpoints don't
+//   take one); overlaps only warn (Q3). My planner still pastes personal copies only.
 
 import type { Category, Task, TaskTemplate } from "@/types";
+import type { OrgRole } from "@/types/org";
+import { isAllowed } from "@/lib/orgPermissions";
 import { canEditTask } from "@/lib/taskAccess";
 import {
   addDays,
@@ -39,6 +47,10 @@ export interface CopiedTask {
   templateId: string | null;
   /** Wall-clock minutes after midnight of the original start (paste on the selected day). */
   minutesOfDay: number;
+  /** Organization of the source task (null for a personal one). */
+  sourceOrgId: string | null;
+  /** Assignees of the source org task (empty for a personal one). */
+  assigneeIds: string[];
 }
 
 /** What `task` becomes on the clipboard, given the user's own categories and templates. */
@@ -57,6 +69,8 @@ export function copyOf(
     categoryId,
     templateId,
     minutesOfDay: minutesSinceStartOfDay(task.start),
+    sourceOrgId: task.organizationId || null,
+    assigneeIds: (task.assignees ?? []).map((a) => a.userId).filter(Boolean),
   };
 }
 
@@ -69,18 +83,73 @@ export function fallbackCategoryId(
   return categories.find((c) => c.name === "Other")?.id ?? categories[0]?.id ?? null;
 }
 
+/**
+ * The category of a task I create from another one (paste, duplicate, Undo of a delete): its own
+ * category when it is one of mine, else the fallback above. The server only accepts my own
+ * categories when creating, and an org task may carry another admin's. Null without categories.
+ */
+export function ownCategoryId(
+  categoryId: string | null | undefined,
+  categories: readonly Pick<Category, "id" | "name">[],
+  lastCategoryId: string | null
+): string | null {
+  if (categoryId && categories.some((c) => c.id === categoryId)) return categoryId;
+  return fallbackCategoryId(categories, lastCategoryId);
+}
+
 /** The new (personal) task a paste/duplicate creates at `start`; null when there is no category. */
 export function newTaskFromCopy(
   copied: CopiedTask,
   start: UtcIsoString,
   context: { categories: readonly Pick<Category, "id" | "name">[]; lastCategoryId: string | null }
 ): NewTaskFromCopy | null {
-  const keep = copied.categoryId && context.categories.some((c) => c.id === copied.categoryId);
-  const categoryId = keep ? copied.categoryId : fallbackCategoryId(context.categories, context.lastCategoryId);
+  const categoryId = ownCategoryId(copied.categoryId, context.categories, context.lastCategoryId);
   if (!categoryId) return null;
   const task: NewTaskFromCopy = { title: copied.title, start, duration: copied.duration, categoryId };
   if (copied.templateId) task.templateId = copied.templateId;
   return task;
+}
+
+/** The org task a paste/duplicate creates in an org schedule (no template). */
+export type OrgTaskFromCopy = Pick<Task, "title" | "start" | "duration" | "categoryId">;
+
+export function newOrgTaskFromCopy(
+  copied: CopiedTask,
+  start: UtcIsoString,
+  context: { categories: readonly Pick<Category, "id" | "name">[]; lastCategoryId: string | null }
+): OrgTaskFromCopy | null {
+  const task = newTaskFromCopy(copied, start, context);
+  return task ? { title: task.title, start: task.start, duration: task.duration, categoryId: task.categoryId } : null;
+}
+
+export interface OrgPasteContext {
+  /** The schedule pasted into. */
+  orgId: string;
+  /** My role there. */
+  role: OrgRole | null;
+  meId: string | null;
+  /** The member the schedule is filtered to (Owner/Admin), or null for everyone. */
+  filterMemberId: string | null;
+  /** Active members of the org when known (stale copied assignees are dropped); null = unknown. */
+  activeMemberIds: readonly string[] | null;
+}
+
+/**
+ * Who an org task created from a copy is for (see the header): the assignee ids for the
+ * `/tasks` endpoint, or null = myself through `/tasks/personal`.
+ */
+export function resolveOrgPasteAssignees(copied: Pick<CopiedTask, "sourceOrgId" | "assigneeIds">, ctx: OrgPasteContext): string[] | null {
+  if (!isAllowed(ctx.role, "task.createForOthers")) return null;
+  const same = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  if (same(copied.sourceOrgId, ctx.orgId)) {
+    const active = ctx.activeMemberIds;
+    const kept = [...new Set(copied.assigneeIds.map((id) => id.toLowerCase()))]
+      .map((id) => copied.assigneeIds.find((original) => original.toLowerCase() === id)!)
+      .filter((id) => !active || active.some((m) => same(m, id)));
+    if (kept.length > 0) return kept;
+  }
+  if (ctx.filterMemberId) return [ctx.filterMemberId];
+  return ctx.meId ? [ctx.meId] : null;
 }
 
 export type PasteTargetKind = "pointer" | "afterFocused" | "selectedDay";

@@ -87,9 +87,10 @@ function onKeydown(event: KeyboardEvent, index: number): void {
   transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
 }
-@media (pointer: coarse) {
+/* Touch targets ≥ 40px on touch screens and phones (the desktop look stays compact). */
+@media (pointer: coarse), (max-width: 767.98px) {
   .dchip {
-    height: 36px;
+    height: 40px;
     min-width: 44px;
   }
 }

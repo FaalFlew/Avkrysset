@@ -198,3 +198,17 @@ export function organizationIdFromUrl(url: string | undefined | null): string | 
   if (!url) return null;
   return ORG_URL.exec(url)?.[1] ?? null;
 }
+
+/** The server's 404 text for anyone who is not an active member of an organization (3A). */
+export const ORGANIZATION_NOT_FOUND_MESSAGE = "Organization not found.";
+
+/**
+ * The organization whose membership a failed request says is gone: a 404 "Organization not
+ * found." from `/organizations/{id}/…` (a member removed meanwhile gets that, not a 403). Null for
+ * anything else, including a 404 for a task or issue that is gone (those say so in other words).
+ * A Blob body (file download) must go through readBlobError() first.
+ */
+export function lostOrganizationId(url: string | undefined | null, error: unknown): string | null {
+  if (httpStatus(error) !== 404 || serverMessage(error) !== ORGANIZATION_NOT_FOUND_MESSAGE) return null;
+  return organizationIdFromUrl(url);
+}

@@ -50,7 +50,7 @@ public sealed class ApiFixture : IAsyncLifetime
     public string ConnectionString { get; }
     public WebApplicationFactory<Program> Factory { get; private set; } = null!;
 
-    /// <summary>Records the real-time notifications the API sends (replaces the SignalR notifier).</summary>
+    /// <summary>Records the real-time notifications the API sends (the SignalR notifier still delivers them).</summary>
     public RecordingNotificationService Notifications { get; } = new();
 
     /// <summary>Records the emails the API would send (nothing is sent).</summary>
@@ -58,6 +58,9 @@ public sealed class ApiFixture : IAsyncLifetime
 
     /// <summary>Lets a test make a chosen SaveChanges call fail inside the API.</summary>
     public FaultInjectionInterceptor Faults { get; } = new();
+
+    /// <summary>Lets a test hold parallel requests at one point inside the API until all of them got there.</summary>
+    public RaceGate Races { get; } = new();
 
     /// <summary>Counts SQL commands sent by the API while a window is open.</summary>
     public SqlCommandCounter SqlCommands { get; } = new();
@@ -75,7 +78,7 @@ public sealed class ApiFixture : IAsyncLifetime
         SetEnvironment("JwtSettings__Issuer", "https://timeplanner.tests/");
         SetEnvironment("JwtSettings__Audience", "https://timeplanner.tests/");
 
-        Factory = new TestApiFactory(Notifications, Emails, Faults, SqlCommands, Clock);
+        Factory = new TestApiFactory(Notifications, Emails, Faults, Races, SqlCommands, Clock);
 
         using var scope = Factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -174,6 +177,7 @@ public sealed class ApiFixture : IAsyncLifetime
         RecordingNotificationService notifications,
         RecordingEmailService emails,
         FaultInjectionInterceptor faults,
+        RaceGate races,
         SqlCommandCounter sqlCommands,
         TestClock clock) : WebApplicationFactory<Program>
     {
@@ -184,11 +188,14 @@ public sealed class ApiFixture : IAsyncLifetime
                 services.RemoveAll<IEmailService>();
                 services.AddSingleton<IEmailService>(emails);
 
+                // The real SignalR notifier still sends (hub tests connect clients); every event is also logged.
                 services.RemoveAll<IOrganizationNotificationService>();
-                services.AddSingleton<IOrganizationNotificationService>(notifications);
+                services.AddScoped<SignalROrganizationNotifier>();
+                services.AddScoped<IOrganizationNotificationService>(sp =>
+                    new RecordingNotifier(notifications, sp.GetRequiredService<SignalROrganizationNotifier>()));
 
                 // Adds the interceptor on top of the app's own UseSqlServer(...) configuration.
-                services.ConfigureDbContext<ApplicationDbContext>(options => options.AddInterceptors(faults, sqlCommands));
+                services.ConfigureDbContext<ApplicationDbContext>(options => options.AddInterceptors(faults, races, sqlCommands));
 
                 services.AddSingleton<IStartupFilter, TestClientIp.StartupFilter>();
 

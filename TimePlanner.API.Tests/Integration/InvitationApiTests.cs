@@ -179,7 +179,7 @@ public sealed class InvitationApiTests
         Assert.Equal(InvitationStatus.Accepted, await ReadAsync(invitationId, i => i.Status));
         var organization = await OrgTestKit.ReadJsonAsync(await newcomer.Client.GetAsync($"/api/organizations/{org.OrgId}"), HttpStatusCode.OK);
         Assert.Equal((newcomer.Id, "Owner"), (organization.GetProperty("ownerId").GetGuid(), organization.GetProperty("myRole").GetString()));
-        Assert.Empty(_fixture.Notifications.EventsFor(org.OrgId).Skip(before)); // nobody joined
+        Assert.Equal(new[] { "InvitationsChanged" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before)); // nobody joined
 
         // Same for an admin invited as a Member: no demotion.
         var admin = await _fixture.CreateUserAsync();
@@ -291,6 +291,26 @@ public sealed class InvitationApiTests
         Assert.Equal(InvitationStatus.Declined, await ReadAsync(invitationId, i => i.Status));
         Assert.Equal("Declined", (await OrgTestKit.ReadJsonAsync(await anonymous.GetAsync($"/api/invitations/{token}"), HttpStatusCode.OK))
             .GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task A_token_with_the_case_of_its_letters_changed_is_unknown()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var invitee = await _fixture.CreateUserAsync();
+        var invitationId = await InvitationIdAsync(await InviteAsync(org.Owner, org.OrgId, invitee.Email, "Member"));
+        var token = await ReadAsync(invitationId, i => i.Token);
+        // Base64url is case-sensitive, the database collation is not: this is another (unissued) token.
+        var changed = new string(token.Select(c => char.IsUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)).ToArray());
+        Assert.NotEqual(token, changed);
+        var anonymous = _fixture.Factory.CreateClient();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync($"/api/invitations/{changed}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await invitee.Client.PostAsync($"/api/invitations/{changed}/accept", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.PostAsync($"/api/invitations/{changed}/decline", null)).StatusCode);
+
+        Assert.Equal(InvitationStatus.Pending, await ReadAsync(invitationId, i => i.Status));
+        Assert.Equal(HttpStatusCode.OK, (await anonymous.GetAsync($"/api/invitations/{token}")).StatusCode);
     }
 
     // --- Helpers ---

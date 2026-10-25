@@ -5,7 +5,9 @@
 // answer that arrives after a logout / new login is dropped (SessionChangedError) and never
 // written into the next session; the whole state is reset when the session epoch changes
 // (setupOrgStoreSubscribers). A 403 from an /organizations/{id}/… endpoint re-checks that
-// membership (the role may have changed, or the membership ended).
+// membership (the role may have changed, or the membership ended), and so does a 404
+// "Organization not found." from one (the server's answer to someone who is no longer a member);
+// a 404 for a task or issue that is gone does not.
 //
 // Errors of user actions (create, join, accept, …) are thrown to the caller, which shows them
 // inline (apiErrorMessage). SessionChangedError must be ignored by callers.
@@ -14,7 +16,7 @@ import { defineStore } from "pinia";
 import { watch } from "vue";
 import { sessionBound, useAuthStore } from "./authStore";
 import { orgService } from "@/services/orgService";
-import { onForbidden } from "@/services/apiService";
+import { onForbidden, onOrganizationNotFound } from "@/services/apiService";
 import { apiErrorMessage, httpStatus, isSessionChangedError } from "@/lib/apiErrors";
 import type { MembershipCheck } from "@/lib/orgAccess";
 import type {
@@ -166,14 +168,18 @@ export const useOrgStore = defineStore("orgs", {
      * knows my role), else `GET …/members/me`. Never throws:
      * - "active"  — the org (with my role) is in `orgs`;
      * - "missing" — never joined, left, removed, or no such org (404); dropped from `orgs`;
-     * - "error"   — network/server trouble (or the session changed): show Retry.
+     * - "error"   — network/server trouble (or the session changed): show Retry;
+     * - "signed-out" — no session (it just ended): nothing is checked, dropped or reported.
      */
     ensureMembership(orgId: string): Promise<MembershipCheck> {
       if (this.orgById(orgId)?.myRole) return Promise.resolve("active");
       return this.checkMembership(orgId);
     },
 
-    /** Re-check a membership with the server (after a 403): updates my role or drops the org. */
+    /**
+     * Re-check a membership with the server (after a 403, or a 404 "Organization not found."):
+     * updates my role or drops the org.
+     */
     refreshMembership(orgId: string): Promise<MembershipCheck> {
       return this.checkMembership(orgId);
     },
@@ -181,7 +187,9 @@ export const useOrgStore = defineStore("orgs", {
     /** Shared by ensureMembership/refreshMembership: one check per org at a time. */
     checkMembership(orgId: string): Promise<MembershipCheck> {
       const auth = useAuthStore();
-      if (!auth.isAuthenticated) return Promise.resolve("missing");
+      // Signed out says nothing about the membership: "missing" here would toast "You're not a
+      // member" and leave for /orgs, cancelling the session-end redirect to the login page.
+      if (!auth.isAuthenticated) return Promise.resolve("signed-out");
       const epoch = auth.sessionEpoch;
       const key = orgId.toLowerCase();
       const pending = membershipRequests.get(key);
@@ -284,9 +292,15 @@ export const useOrgStore = defineStore("orgs", {
       }
     },
 
-    /** Leave an organization (not allowed for the owner). */
+    /** Leave an organization (not allowed for the owner). Already gone (404) counts as left. */
     async leave(orgId: string): Promise<void> {
-      await sessionBound(() => orgService.leaveOrganization(orgId));
+      try {
+        await sessionBound(() => orgService.leaveOrganization(orgId));
+      } catch (error) {
+        // 404: not an active member any more (left already — a double click, another tab — or
+        // removed meanwhile). That is what leaving wanted: carry on as if it just happened.
+        if (httpStatus(error) !== 404) throw error;
+      }
       this.removeLocal(orgId);
     },
 
@@ -320,7 +334,10 @@ export const useOrgStore = defineStore("orgs", {
       this.orgs = [...this.orgs.filter((o) => !sameId(o.id, org.id)), merged].sort(byName);
     },
 
-    /** My role changed (re-check, or a role event): members never keep the join codes. */
+    /**
+     * My role changed (re-check, or a role event): members never keep the join codes, and a
+     * member promoted to admin/owner gets them (the org is fetched again in the background).
+     */
     setRole(orgId: string, role: OrgRole) {
       const org = this.orgById(orgId);
       if (!org || org.myRole === role) return;
@@ -329,6 +346,19 @@ export const useOrgStore = defineStore("orgs", {
           ? { memberJoinCode: null, memberJoinCodeExpiryUtc: null, adminJoinCode: null, adminJoinCodeExpiryUtc: null }
           : {};
       this.upsertLocal({ ...org, ...codes, myRole: role });
+      if (org.myRole === "Member" && role !== "Member") void this.reloadOrg(orgId);
+    },
+
+    /** Fetch a cached org again (e.g. its join codes after a promotion). Quiet on failure. */
+    async reloadOrg(orgId: string): Promise<void> {
+      try {
+        const fresh = await sessionBound(() => orgService.getOrganization(orgId));
+        const known = this.orgById(orgId);
+        if (!known) return; // dropped meanwhile (left, removed)
+        this.upsertLocal({ ...fresh, myRole: fresh.myRole ?? known.myRole });
+      } catch (error) {
+        if (!isSessionChangedError(error)) console.warn("Couldn't refresh the organization:", error);
+      }
     },
 
     removeInvitationLocal(inviteId: string) {
@@ -363,7 +393,8 @@ export const useOrgStore = defineStore("orgs", {
 /**
  * Wire the org store to the session (main.ts, once): reset on every session change, load my
  * organizations once a session starts, and re-check a membership whenever one of its endpoints
- * answers 403. Returns the function that stops all of it.
+ * answers 403, or 404 "Organization not found." (a member removed meanwhile gets that, not a 403).
+ * Returns the function that stops all of it.
  */
 export function setupOrgStoreSubscribers(): () => void {
   const auth = useAuthStore();
@@ -383,9 +414,16 @@ export function setupOrgStoreSubscribers(): () => void {
   const stopForbidden = onForbidden((info) => {
     if (info.organizationId && auth.isAuthenticated) void store.refreshMembership(info.organizationId);
   });
+  // Only for an org I still list. The re-check's own requests answer 404 for a lost membership
+  // too; at that point the re-check is either still running (this call shares it) or has dropped
+  // the org, so it can never loop.
+  const stopNotFound = onOrganizationNotFound((info) => {
+    if (auth.isAuthenticated && store.orgById(info.organizationId)) void store.refreshMembership(info.organizationId);
+  });
   return () => {
     stopReset();
     stopLoad();
     stopForbidden();
+    stopNotFound();
   };
 }

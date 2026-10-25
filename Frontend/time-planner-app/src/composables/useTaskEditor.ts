@@ -5,6 +5,9 @@
 // its live field values into `draft`, so the planner can show a draft block that follows them.
 // A new task without an explicit duration gets the smart default (src/lib/newTaskDuration.ts):
 // up to 1 hour, fitted to the free time before the next loaded task.
+// The editor saves into a TARGET: My planner (personal) or an organization's schedule (org: the
+// assignee picker, overlap warnings and the org-time hint). A new task opened without a target
+// takes the workspace of the current page (TaskEditor resolves it); an edit without one is personal.
 
 import { reactive, readonly, ref } from "vue";
 import type { Task } from "@/types";
@@ -14,6 +17,16 @@ import { defaultNewTaskStart } from "@/lib/plannerFormat";
 import { suggestNewTaskDuration, type DurationSuggestion } from "@/lib/newTaskDuration";
 
 export type EditorMode = "create" | "edit";
+
+/** Where the editor saves (see the header). */
+export type EditorTarget =
+  | { kind: "personal" }
+  | {
+      kind: "org";
+      orgId: string;
+      /** Preselected assignees of a new task (the schedule's member filter, else me). */
+      defaultAssigneeIds: string[];
+    };
 
 export interface EditorDraft {
   /** Start instant of the task being created/edited (follows the editor fields). */
@@ -43,6 +56,8 @@ interface EditorState {
   categoryHint: EditorCategoryHint | null;
   /** Rect of the block/draft the editor is anchored to (≥ 1024px). */
   anchorRect: AnchorRect | null;
+  /** Where it saves; null = not given (create: the current workspace; edit: personal). */
+  target: EditorTarget | null;
   /** Increments on every open, so the editor re-initializes its fields. */
   session: number;
 }
@@ -53,6 +68,7 @@ const state = reactive<EditorState>({
   task: null,
   categoryHint: null,
   anchorRect: null,
+  target: null,
   session: 0,
 });
 
@@ -71,10 +87,12 @@ let lastSavedTimer: number | undefined;
 let visibleDaysProvider: (() => readonly DateKey[]) | null = null;
 /** Every loaded task (registered by App.vue), for the default duration of a new task. */
 let plannedTasksProvider: (() => readonly Pick<Task, "start" | "title">[]) | null = null;
+/** While an org schedule is shown: its tasks replace My planner's for the default duration. */
+let plannedTasksOverride: (() => readonly Pick<Task, "start" | "title">[]) | null = null;
 
 /** Default duration for a new task starting at `start` (fits the free time before the next task). */
 function suggestDurationAt(start: UtcIsoString): DurationSuggestion {
-  return suggestNewTaskDuration(start, plannedTasksProvider?.() ?? []);
+  return suggestNewTaskDuration(start, (plannedTasksOverride ?? plannedTasksProvider)?.() ?? []);
 }
 
 function toRect(rect: AnchorRect | DOMRect | null | undefined): AnchorRect | null {
@@ -95,6 +113,13 @@ export interface OpenCreateOptions {
   durationH?: number;
   title?: string;
   anchorRect?: AnchorRect | DOMRect | null;
+  /** Where the task is created; omitted = the workspace of the current page. */
+  target?: EditorTarget;
+}
+
+function copyTarget(target: EditorTarget | undefined): EditorTarget | null {
+  if (!target) return null;
+  return target.kind === "org" ? { ...target, defaultAssigneeIds: [...target.defaultAssigneeIds] } : { kind: "personal" };
 }
 
 function openCreate(options: OpenCreateOptions = {}): void {
@@ -107,6 +132,7 @@ function openCreate(options: OpenCreateOptions = {}): void {
   state.task = null;
   state.categoryHint = null;
   state.anchorRect = toRect(options.anchorRect);
+  state.target = copyTarget(options.target);
   state.session += 1;
   state.open = true;
 }
@@ -114,6 +140,8 @@ function openCreate(options: OpenCreateOptions = {}): void {
 export interface OpenEditOptions {
   /** See EditorState.categoryHint. */
   category?: EditorCategoryHint | null;
+  /** Where changes are saved; omitted = personal (My planner, taskStore). */
+  target?: EditorTarget;
 }
 
 function openEdit(task: Task, anchorRect?: AnchorRect | DOMRect | null, options: OpenEditOptions = {}): void {
@@ -125,6 +153,7 @@ function openEdit(task: Task, anchorRect?: AnchorRect | DOMRect | null, options:
   state.task = { ...task };
   state.categoryHint = options.category ? { ...options.category } : null;
   state.anchorRect = toRect(anchorRect);
+  state.target = copyTarget(options.target);
   state.session += 1;
   state.open = true;
 }
@@ -160,9 +189,14 @@ function setPlannedTasksProvider(provider: (() => readonly Pick<Task, "start" | 
   plannedTasksProvider = provider;
 }
 
+/** An org schedule's tasks for the default duration while it is shown (`null` on unmount). */
+function setPlannedTasksOverride(provider: (() => readonly Pick<Task, "start" | "title">[]) | null): void {
+  plannedTasksOverride = provider;
+}
+
 export function useTaskEditor() {
   return {
-    /** Read-only editor state: open, mode, task, categoryHint, anchorRect, session. */
+    /** Read-only editor state: open, mode, task, categoryHint, anchorRect, target, session. */
     state: readonly(state),
     /** Live field values (written by the editor, read by the planner's draft block). */
     draft,
@@ -174,6 +208,7 @@ export function useTaskEditor() {
     markSaved,
     setVisibleDaysProvider,
     setPlannedTasksProvider,
+    setPlannedTasksOverride,
     suggestDurationAt,
     isPlannerShown,
   };
