@@ -139,7 +139,7 @@ export interface OrgBreakdownPoint {
 interface OrgAnalyticsBase {
   organizationId: string;
   timeZoneId: string;
-  /** "America/New_York (UTC-04:00/-05:00)" (server ReportFormatting.ZoneLabel). */
+  /** "America/New_York (UTC-05:00/-04:00)" (server ReportFormatting.ZoneLabel, offsets ascending); show as is. */
   timeZoneLabel: string;
   view: AnalyticsView;
   /** Half-open range resolved in the ORG zone. */
@@ -156,7 +156,7 @@ interface OrgAnalyticsBase {
 export interface OrgAnalytics extends OrgAnalyticsBase {
   /** Σ per assignment (person-hours) = Σ timePerMember. */
   assignedHours: number;
-  /** Hours desc, then name, then id; includes former members. */
+  /** Hours desc, then name, then id; includes former members ("Removed" also when the membership row is gone). */
   timePerMember: OrgTimePerMember[];
 }
 
@@ -185,6 +185,7 @@ export interface ActivityItem {
 }
 
 export interface ActivityPage {
+  /** At most `limit` items, unless more than `limit` share one millisecond (then all of them). */
   items: ActivityItem[];
   /** Pass as `before` for the next page; null at the end of the feed. */
   nextBefore: UtcIsoString | null;

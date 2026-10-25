@@ -306,7 +306,10 @@ watch(title, async () => {
         >
           Open {{ orgName }}
         </UiButton>
-        <UiButton v-else-if="!isAuthenticated" :to="loginLink" variant="primary" size="lg" block>Log in</UiButton>
+        <UiButton v-else-if="!isAuthenticated && preview.status === 'Accepted'" :to="loginLink" variant="primary" size="lg" block>
+          Log in
+        </UiButton>
+        <UiButton v-else-if="!isAuthenticated" to="/" variant="primary" size="lg" block>Go to Time Planner</UiButton>
         <UiButton v-else to="/orgs" variant="primary" size="lg" block>Go to your organizations</UiButton>
       </div>
     </template>

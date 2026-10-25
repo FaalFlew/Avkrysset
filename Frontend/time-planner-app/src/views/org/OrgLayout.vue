@@ -6,7 +6,8 @@
  *   active   → <RouterView :key="orgId"> (each org gets fresh page state)
  *   missing  → toast "You're not a member of that organization" + replace('/orgs')
  *   error    → UiErrorState with Retry
- * A membership that ends while a page is open (a re-check after a 403) leaves the same way.
+ * A cached membership renders at once and is re-checked in the background; a membership that
+ * turns out to have ended (that re-check, or one after a 403) leaves the same way.
  * Owns the document title on org pages: "{page} · {org} · Time Planner".
  */
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from "vue";
@@ -56,6 +57,9 @@ async function check(): Promise<void> {
   if (orgStore.orgById(id)?.myRole) {
     state.value = "active";
     retrying.value = false;
+    // Render from the cached list at once, but confirm with the server in the background: a
+    // membership that ended meanwhile (removed, left in another tab) leaves via onMembershipLost.
+    void orgStore.refreshMembership(id);
     return;
   }
   // While retrying, the error state stays (its button shows the progress).

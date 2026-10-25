@@ -587,6 +587,10 @@ async function updateIssue(orgId: string, panelId: string, issueId: string, inpu
   });
 }
 
+/**
+ * 404 when the issue isn't in this org, including one that is already deleted (3A): callers treat
+ * a 404 here as "already gone". 409 for a converted issue.
+ */
 async function deleteIssue(orgId: string, panelId: string, issueId: string): Promise<void> {
   await apiService.delete(`${orgPath(orgId)}/issue-panels/${enc(panelId)}/issues/${enc(issueId)}`);
 }
