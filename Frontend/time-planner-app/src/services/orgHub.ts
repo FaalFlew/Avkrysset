@@ -158,6 +158,12 @@ export function parseOrgEvent(type: string, payload: unknown): OrgEvent | null {
   }
 }
 
+/** The hub refused the access token (negotiate or connect answered 401). */
+export function isUnauthorized(error: unknown): boolean {
+  const e = error as { statusCode?: unknown; message?: unknown } | null;
+  return e?.statusCode === 401 || (typeof e?.message === "string" && /status code '401'/i.test(e.message));
+}
+
 /** The server's HubException for Subscribe to an org I'm not (or no longer) an active member of. */
 export function isOrganizationNotFound(error: unknown): boolean {
   const message = (error as { message?: unknown } | null)?.message;
@@ -185,6 +191,8 @@ export interface OrgHubOptions {
   onConnected: (info: { reconnected: boolean }) => void;
   /** Subscribe(orgId) answered "Organization not found.": not a member (any more). */
   onSubscribeRefused: (orgId: string) => void;
+  /** The hub refused the access token: the next `accessToken()` should refresh it first. */
+  onUnauthorized?: () => void;
 }
 
 export interface OrgHub {
@@ -293,17 +301,19 @@ export function createOrgHub(options: OrgHubOptions): OrgHub {
     conn.onreconnected(() => {
       if (isCurrent(conn)) connected();
     });
-    conn.onclose(() => {
+    conn.onclose((error) => {
       if (!isCurrent(conn)) return;
       connection = null;
+      if (isUnauthorized(error)) options.onUnauthorized?.();
       failed();
     });
     try {
       await conn.start();
-    } catch {
+    } catch (error) {
       opening = false;
       if (!isCurrent(conn)) return;
       connection = null;
+      if (isUnauthorized(error)) options.onUnauthorized?.();
       failed();
       return;
     }

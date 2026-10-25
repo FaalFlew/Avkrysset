@@ -27,7 +27,7 @@ vi.mock("@/services/apiService", () => ({
   abortSessionRequests: vi.fn(),
   onForbidden: vi.fn(() => () => undefined),
   onOrganizationNotFound: vi.fn(() => () => undefined),
-  refreshSessionInBackground: vi.fn(async () => true),
+  refreshSessionOrEnd: vi.fn(async () => "refreshed"),
 }));
 vi.mock("@/services/authService", () => ({ authService: { revokeRefreshToken: vi.fn() } }));
 vi.mock("@/services/orgService", async (importOriginal) => {
@@ -76,7 +76,8 @@ Object.assign(globalThis, {
 
 import { orgService } from "@/services/orgService";
 import { apiDataService } from "@/services/apiDataService";
-import { refreshSessionInBackground } from "@/services/apiService";
+import { refreshSessionOrEnd } from "@/services/apiService";
+import { isJwtExpired } from "@/lib/jwt";
 import { liveUpdatesPaused, PAUSED_AFTER_MS, RESTART_AFTER_MS, type HubConnectionLike } from "@/services/orgHub";
 import { resetCurrentUserCache } from "@/composables/useCurrentUser";
 import { useAuthStore } from "@/stores/authStore";
@@ -119,8 +120,11 @@ class FakeConnection implements HubConnectionLike {
     this.accessTokenFactory = accessTokenFactory;
   }
 
+  /** Like negotiate: asks for the token, and the server refuses an expired one (401). */
   async start() {
     this.started += 1;
+    const token = await this.accessTokenFactory();
+    if (isJwtExpired(token, Date.now())) throw Object.assign(new Error("Unauthorized: Status code '401'"), { statusCode: 401 });
   }
   async stop() {
     this.stopped += 1;
@@ -274,7 +278,7 @@ beforeEach(() => {
     connections.push(connection);
     return connection;
   });
-  vi.mocked(refreshSessionInBackground).mockResolvedValue(true);
+  vi.mocked(refreshSessionOrEnd).mockResolvedValue("refreshed");
   orgApi.getMyInvitations.mockResolvedValue([]);
   orgApi.getOrganizationTasks.mockResolvedValue([]);
   orgApi.getOrganization.mockImplementation(async (id) => organization(id, id === ACME ? "Acme" : "Globex", "Admin"));
@@ -341,20 +345,57 @@ describe("connection lifecycle", () => {
   it("refreshes an access token that expires within 30 s before (re)connecting", async () => {
     const { auth } = await start();
     expect(await last().accessTokenFactory()).toBe(auth.accessToken);
-    expect(refreshSessionInBackground).not.toHaveBeenCalled();
+    expect(refreshSessionOrEnd).not.toHaveBeenCalled();
 
     auth.accessToken = token(ME, 10);
-    vi.mocked(refreshSessionInBackground).mockImplementation(async () => {
+    vi.mocked(refreshSessionOrEnd).mockImplementation(async () => {
       auth.accessToken = token(ME, 900);
-      return true;
+      return "refreshed";
     });
     const fresh = await last().accessTokenFactory();
-    expect(refreshSessionInBackground).toHaveBeenCalledTimes(1);
+    expect(refreshSessionOrEnd).toHaveBeenCalledTimes(1);
     expect(fresh).toBe(auth.accessToken);
   });
 });
 
 // ---------------------------------------------------------------------------------------------
+describe("a dead session", () => {
+  it("a refresh the server refuses ends the session and the hub stops trying", async () => {
+    const { auth } = await start();
+    vi.useFakeTimers();
+    auth.accessToken = token(ME, -60); // expired while the connection was up
+    vi.mocked(refreshSessionOrEnd).mockImplementation(async () => {
+      await auth.logout(); // what apiService does for a refused refresh (session-expired login)
+      return "ended";
+    });
+    last().close();
+    await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS);
+    expect(auth.isAuthenticated).toBe(false);
+    const attempts = connect.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS * 3);
+    expect(connect.mock.calls.length).toBe(attempts); // no endless 401 retries
+  });
+
+  it("a cold or unreachable server keeps the session and the hub retries until a refresh works", async () => {
+    const { auth } = await start();
+    vi.useFakeTimers();
+    auth.accessToken = token(ME, -60);
+    vi.mocked(refreshSessionOrEnd).mockResolvedValue("unavailable");
+    last().close();
+    await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS * 2);
+    expect(auth.isAuthenticated).toBe(true);
+    expect(connections.length).toBeGreaterThanOrEqual(3);
+    expect(liveUpdatesPaused.value).toBe(true);
+
+    vi.mocked(refreshSessionOrEnd).mockImplementation(async () => {
+      auth.accessToken = token(ME, 900);
+      return "refreshed";
+    });
+    await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS);
+    expect(liveUpdatesPaused.value).toBe(false);
+  });
+});
+
 describe("tasks", () => {
   it("the echo of my own create (even before its answer) gives one task in the schedule and My planner", async () => {
     const { schedule, taskStore } = await start();

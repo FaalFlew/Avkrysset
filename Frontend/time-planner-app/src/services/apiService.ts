@@ -264,6 +264,36 @@ export async function refreshSessionInBackground(): Promise<boolean> {
   }
 }
 
+/**
+ * Refresh for a client that can't rely on a 401 retry (the organization hub needs a valid access
+ * token before it connects). Same rules as the 401 handler: a refresh the server refuses
+ * (400/401/403, or no refresh token at all) ends the session — logout + the login page with
+ * "session expired" — while a cold or unreachable server keeps it (try again later).
+ * - "refreshed": new tokens are stored;
+ * - "unavailable": the server couldn't be reached / failed; the session stays as it is;
+ * - "ended": the session is over (refused here, or it changed meanwhile).
+ */
+export async function refreshSessionOrEnd(): Promise<"refreshed" | "unavailable" | "ended"> {
+  const auth = await getAuthStore();
+  if (!auth.isAuthenticated) return "ended";
+  if (!auth.refreshToken) {
+    await auth.logout();
+    redirectToLogin({ sessionExpired: "true" });
+    return "ended";
+  }
+  const epoch = auth.sessionEpoch;
+  try {
+    await refreshSession(auth);
+    return auth.sessionEpoch === epoch ? "refreshed" : "ended";
+  } catch (error) {
+    if (isSessionChangedError(error) || auth.sessionEpoch !== epoch) return "ended";
+    if (!isRefreshRefused(error)) return "unavailable";
+    await auth.logout();
+    redirectToLogin({ sessionExpired: "true" });
+    return "ended";
+  }
+}
+
 /** How long the health ping may wait for a cold server. */
 export const HEALTH_TIMEOUT_MS = 60_000;
 

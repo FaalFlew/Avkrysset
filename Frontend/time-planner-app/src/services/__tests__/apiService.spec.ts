@@ -11,6 +11,9 @@ const auth = {
   accessToken: "old-token" as string | null,
   refreshToken: "refresh" as string | null,
   sessionEpoch: 0,
+  get isAuthenticated() {
+    return !!auth.accessToken;
+  },
   handleTokenRefresh: vi.fn(async () => {
     auth.accessToken = "new-token";
   }),
@@ -23,6 +26,7 @@ const routerPush = vi.fn();
 vi.mock("@/router", () => ({ default: { push: routerPush } }));
 
 import apiService, {
+  refreshSessionOrEnd,
   onForbidden,
   onOrganizationNotFound,
   type ForbiddenInfo,
@@ -131,5 +135,30 @@ describe("401 Unauthorized (unchanged)", () => {
     expect(auth.handleTokenRefresh).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(2);
     expect(String(calls[1]!.headers.Authorization)).toBe("Bearer new-token");
+  });
+});
+
+describe("refreshSessionOrEnd (the organization hub's access token)", () => {
+  const refused = (status: number) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  it("a refresh the server refuses ends the session like a refused 401 refresh: logout + 'session expired' login", async () => {
+    auth.handleTokenRefresh.mockRejectedValueOnce(refused(401));
+    expect(await refreshSessionOrEnd()).toBe("ended");
+    await flush();
+    expect(auth.logout).toHaveBeenCalledTimes(1);
+    expect(routerPush).toHaveBeenCalledWith({ path: "/login", query: { sessionExpired: "true" } });
+  });
+
+  it("a cold or failing server keeps the session (the hub tries again later)", async () => {
+    auth.handleTokenRefresh.mockRejectedValueOnce(refused(503));
+    expect(await refreshSessionOrEnd()).toBe("unavailable");
+    auth.handleTokenRefresh.mockRejectedValueOnce(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+    expect(await refreshSessionOrEnd()).toBe("unavailable");
+    expect(auth.logout).not.toHaveBeenCalled();
+    expect(await refreshSessionOrEnd()).toBe("refreshed");
+    expect(auth.accessToken).toBe("new-token");
   });
 });

@@ -28,7 +28,7 @@ import { useIssueBoardStore } from "@/stores/issueBoardStore";
 import { useOrgMembersStore } from "@/stores/orgMembersStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useCurrentUserId } from "@/composables/useCurrentUser";
-import { refreshSessionInBackground } from "@/services/apiService";
+import { refreshSessionOrEnd } from "@/services/apiService";
 import { createOrgHub, hubUrl, type ConnectHub, type OrgHub } from "@/services/orgHub";
 import { isJwtExpired } from "@/lib/jwt";
 import {
@@ -84,16 +84,28 @@ export function installOrgLive(router: Router, options: OrgLiveOptions = {}): ()
 
   // ------------------------------------------------------------------ the connection
 
+  /** The hub refused the token (401) although it looked valid: refresh before the next attempt. */
+  let refreshBeforeNextConnect = false;
+
+  /**
+   * The token for a (re)connect, refreshed first when it expires within 30 s (or the hub refused
+   * it). A refresh the server refuses ends the session the normal way (session-expired login),
+   * which stops the hub; a cold or unreachable server keeps the session and the hub tries again.
+   */
   function accessTokenFor(epoch: number): () => Promise<string> {
     return async () => {
       if (auth.sessionEpoch !== epoch) throw new Error("The session changed.");
-      if (isJwtExpired(auth.accessToken, Date.now() + TOKEN_REFRESH_MARGIN_MS)) await refreshSessionInBackground();
+      if (refreshBeforeNextConnect || isJwtExpired(auth.accessToken, Date.now() + TOKEN_REFRESH_MARGIN_MS)) {
+        refreshBeforeNextConnect = false;
+        if ((await refreshSessionOrEnd()) === "ended") throw new Error("The session ended.");
+      }
       if (auth.sessionEpoch !== epoch || !auth.accessToken) throw new Error("Signed out.");
       return auth.accessToken;
     };
   }
 
   function startHub(epoch: number): void {
+    refreshBeforeNextConnect = false;
     const created: OrgHub = createOrgHub({
       url,
       accessToken: accessTokenFor(epoch),
@@ -106,6 +118,9 @@ export function installOrgLive(router: Router, options: OrgLiveOptions = {}): ()
       },
       onSubscribeRefused: (orgId) => {
         if (hub === created && auth.sessionEpoch === epoch) void orgStore.refreshMembership(orgId);
+      },
+      onUnauthorized: () => {
+        if (hub === created && auth.sessionEpoch === epoch) refreshBeforeNextConnect = true;
       },
     });
     hub = created;
