@@ -131,10 +131,7 @@ class FakeConnection implements HubConnectionLike {
   }
   async invoke<T>(name: string, ...args: unknown[]): Promise<T> {
     this.invocations.push([name, args]);
-    if (this.refuseSubscribe) {
-      throw new Error("An unexpected error occurred invoking 'Subscribe' on the server. HubException: Organization not found.");
-    }
-    return { organizationId: args[0], role: "Admin" } as T;
+    return { organizationId: args[0], role: this.refuseSubscribe ? null : "Admin" } as T;
   }
   on(name: string, handler: (payload: unknown) => void) {
     this.handlers.set(name, handler);
@@ -545,7 +542,7 @@ describe("me", () => {
     expect(orgApi.getOrganizationTasks.mock.calls.length).toBe(loadsBefore + 1);
   });
 
-  it("Subscribe refused (not a member any more): the membership is re-checked and the org dropped", async () => {
+  it("Subscribe answers without a role (not a member any more): the membership is re-checked and the org dropped", async () => {
     orgApi.getMyMembership.mockRejectedValue(Object.assign(new Error("HTTP 404"), { response: { status: 404 } }));
     const { orgStore } = await start({ path: "/" });
     last().refuseSubscribe = true;

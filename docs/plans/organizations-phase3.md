@@ -221,8 +221,9 @@ the first "Joined".
   `HubConnectionRegistry` (`OnDisconnectedAsync` removes them). The hub stops reading the `organization_membership` claims; drop
   those claims from `TokenService` (nothing else reads them).
 - **Hub method**: `Subscribe(organizationId: string) → { organizationId, role }`. It re-checks Active membership in the DB and
-  (re)adds the connection to the right groups. Otherwise it throws `HubException("Organization not found.")`. The client calls it
-  when it enters an org route and after joining, accepting or creating.
+  (re)adds the connection to the right groups, then checks again (a removal/demotion committed in between is put right).
+  Otherwise it answers `{ organizationId, role: null }` (an expected answer, not logged as an error; 3G review N1). The client
+  calls it when it enters an org route and after joining, accepting or creating.
 - **Server-side group upkeep** (notifier + registry, after the commit, after sending the event): join/accept → add all of the
   user's connections. Role change / transfer → add to or remove from `:admins`. Leave/remove → send the event, then remove from
   both groups. Org delete → send, then remove everyone.
@@ -530,7 +531,7 @@ Other places where the API disagrees and 3A/3F fix it: `members/me` 200 for form
   `WithUrl(".../hubs/organization?access_token=…", o => { o.HttpMessageHandlerFactory = _ => server.CreateHandler(); o.Transports = LongPolling; })`).
   Cases: no token → 401. A user who joined after their token was issued gets events. A removed member stops getting events. A
   member does not get `TaskCreated` for someone else's task, gets it for their own, and the admin gets both. `Subscribe` to a
-  foreign org → HubException.
+  foreign org → `role: null` and no events.
 - **3B**: the `can()` matrix as a table test (every §6 row × role) + `taskCapabilitiesFor` parity with the server table.
   `safeRedirect` (open-redirect cases). `decideOrgAccess` (missing → `/orgs`, error → error state). `orgStore` drops answers from a
   previous session epoch. `formatZoneLabel`/`zoneDiffersFromActive` (DST, +05:45, alias names; runs in all 13 zone projects).

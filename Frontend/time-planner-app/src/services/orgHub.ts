@@ -164,7 +164,7 @@ export function isUnauthorized(error: unknown): boolean {
   return e?.statusCode === 401 || (typeof e?.message === "string" && /status code '401'/i.test(e.message));
 }
 
-/** The server's HubException for Subscribe to an org I'm not (or no longer) an active member of. */
+/** An older server's HubException for Subscribe to an org I'm not (or no longer) an active member of. */
 export function isOrganizationNotFound(error: unknown): boolean {
   const message = (error as { message?: unknown } | null)?.message;
   return typeof message === "string" && /organization not found/i.test(message);
@@ -189,7 +189,7 @@ export interface OrgHubOptions {
   onEvent: (event: OrgEvent) => void;
   /** After each successful start; `reconnected` for every one after the first (refetch, re-Subscribe). */
   onConnected: (info: { reconnected: boolean }) => void;
-  /** Subscribe(orgId) answered "Organization not found.": not a member (any more). */
+  /** Subscribe(orgId) answered without a role: not an active member (any more). */
   onSubscribeRefused: (orgId: string) => void;
   /** The hub refused the access token: the next `accessToken()` should refresh it first. */
   onUnauthorized?: () => void;
@@ -349,9 +349,14 @@ export function createOrgHub(options: OrgHubOptions): OrgHub {
       const conn = connection;
       if (!conn || state.value !== "connected") return false;
       try {
-        await conn.invoke("Subscribe", orgId);
-        return isCurrent(conn);
+        // `{ organizationId, role }`; no role = not an active member (an answer, not an error).
+        const answer = await conn.invoke<{ role?: unknown } | null>("Subscribe", orgId);
+        if (!isCurrent(conn)) return false;
+        if (typeof answer?.role === "string" && answer.role) return true;
+        options.onSubscribeRefused(orgId);
+        return false;
       } catch (error) {
+        // An older server threw HubException("Organization not found.") instead.
         if (isCurrent(conn) && isOrganizationNotFound(error)) options.onSubscribeRefused(orgId);
         return false;
       }

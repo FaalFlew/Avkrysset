@@ -124,9 +124,14 @@ public sealed class OrganizationHubTests
         await using var outsider = await ConnectAsync(org.Outsider);
         await using var member = await ConnectAsync(org.Member);
 
-        var refused = await Assert.ThrowsAsync<HubException>(() => outsider.Connection.InvokeAsync<JsonElement>("Subscribe", org.OrgId.ToString()));
-        Assert.Contains("Organization not found.", refused.Message);
-        await Assert.ThrowsAsync<HubException>(() => outsider.Connection.InvokeAsync<JsonElement>("Subscribe", "not-a-guid"));
+        // Not a member: an answer without a role (not an error), and the connection joins nothing.
+        var refused = await outsider.Connection.InvokeAsync<JsonElement>("Subscribe", org.OrgId.ToString());
+        Assert.Equal((org.OrgId, JsonValueKind.Null), (refused.GetProperty("organizationId").GetGuid(), refused.GetProperty("role").ValueKind));
+        var garbage = await outsider.Connection.InvokeAsync<JsonElement>("Subscribe", "not-a-guid");
+        Assert.Equal((JsonValueKind.Null, JsonValueKind.Null), (garbage.GetProperty("organizationId").ValueKind, garbage.GetProperty("role").ValueKind));
+        await CreatePanelAsync(org.Owner, org.OrgId, "Members only");
+        await member.WaitForAsync("PanelCreated", p => p.GetProperty("name").GetString() == "Members only");
+        Assert.False(outsider.Received("PanelCreated"));
 
         Assert.Equal(HttpStatusCode.NoContent, (await org.Owner.Client.PutAsJsonAsync($"/api/organizations/{org.OrgId}/members/{org.Member.Id}/role",
             new { organizationId = org.OrgId, userId = org.Member.Id, newRole = "Admin" })).StatusCode);
@@ -196,7 +201,8 @@ public sealed class OrganizationHubTests
 
         // The server runs OnConnectedAsync (joining the groups) after the handshake; an invocation is only handled
         // after it, so its answer means the connection is in its groups.
-        await Assert.ThrowsAsync<HubException>(() => probe.Connection.InvokeAsync<JsonElement>("Subscribe", Guid.Empty.ToString()));
+        var answer = await probe.Connection.InvokeAsync<JsonElement>("Subscribe", Guid.Empty.ToString());
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("role").ValueKind);
         return probe;
     }
 
