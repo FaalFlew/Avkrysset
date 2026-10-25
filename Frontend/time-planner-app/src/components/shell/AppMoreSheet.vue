@@ -6,7 +6,7 @@
  */
 import { computed } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { LogIn, LogOut, Settings, UserPlus } from "lucide-vue-next";
+import { LogIn, LogOut, UserPlus, UserRoundCog } from "lucide-vue-next";
 import UiDialog from "@/components/ui/UiDialog.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import UiThemeToggle from "@/components/ui/UiThemeToggle.vue";
@@ -75,8 +75,8 @@ async function logout(): Promise<void> {
           <p class="more__text">Your plans sync across your devices.</p>
           <div class="more__actions">
             <UiButton variant="secondary" block @click="go('/settings')">
-              <template #leading><Settings :size="16" /></template>
-              Settings
+              <template #leading><UserRoundCog :size="16" /></template>
+              Account settings
             </UiButton>
             <UiButton variant="secondary" block @click="logout">
               <template #leading><LogOut :size="16" /></template>

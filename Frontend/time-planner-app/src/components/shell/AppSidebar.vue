@@ -10,7 +10,7 @@
  */
 import { computed } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
-import { Keyboard, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings } from "lucide-vue-next";
+import { Keyboard, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Plus, UserRoundCog } from "lucide-vue-next";
 import AppLogo from "@/components/ui/AppLogo.vue";
 import UiButton from "@/components/ui/UiButton.vue";
 import UiCard from "@/components/ui/UiCard.vue";
@@ -136,8 +136,8 @@ async function logout(): Promise<void> {
         >
           <Keyboard :size="16" />
         </UiIconButton>
-        <UiIconButton v-if="isAuthenticated" label="Settings" size="sm" to="/settings" @click="inDrawer && emit('close')">
-          <Settings :size="16" />
+        <UiIconButton v-if="isAuthenticated" label="Account settings" size="sm" to="/settings" @click="inDrawer && emit('close')">
+          <UserRoundCog :size="16" />
         </UiIconButton>
         <UiIconButton v-if="isAuthenticated" label="Log out" size="sm" @click="logout">
           <LogOut :size="16" />
@@ -193,8 +193,8 @@ async function logout(): Promise<void> {
       >
         <Keyboard :size="16" />
       </UiIconButton>
-      <UiIconButton v-if="isAuthenticated" label="Settings" to="/settings" tooltip-placement="right">
-        <Settings :size="16" />
+      <UiIconButton v-if="isAuthenticated" label="Account settings" to="/settings" tooltip-placement="right">
+        <UserRoundCog :size="16" />
       </UiIconButton>
       <UiIconButton v-if="isAuthenticated" label="Log out" tooltip-placement="right" @click="logout">
         <LogOut :size="16" />
