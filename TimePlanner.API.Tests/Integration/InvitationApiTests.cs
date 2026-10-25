@@ -293,6 +293,26 @@ public sealed class InvitationApiTests
             .GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task A_token_with_the_case_of_its_letters_changed_is_unknown()
+    {
+        var org = await OrgTestKit.CreateAsync(_fixture);
+        var invitee = await _fixture.CreateUserAsync();
+        var invitationId = await InvitationIdAsync(await InviteAsync(org.Owner, org.OrgId, invitee.Email, "Member"));
+        var token = await ReadAsync(invitationId, i => i.Token);
+        // Base64url is case-sensitive, the database collation is not: this is another (unissued) token.
+        var changed = new string(token.Select(c => char.IsUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)).ToArray());
+        Assert.NotEqual(token, changed);
+        var anonymous = _fixture.Factory.CreateClient();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync($"/api/invitations/{changed}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await invitee.Client.PostAsync($"/api/invitations/{changed}/accept", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.PostAsync($"/api/invitations/{changed}/decline", null)).StatusCode);
+
+        Assert.Equal(InvitationStatus.Pending, await ReadAsync(invitationId, i => i.Status));
+        Assert.Equal(HttpStatusCode.OK, (await anonymous.GetAsync($"/api/invitations/{token}")).StatusCode);
+    }
+
     // --- Helpers ---
 
     private static Task<HttpResponseMessage> InviteAsync(TestUser inviter, Guid orgId, string email, string role) =>

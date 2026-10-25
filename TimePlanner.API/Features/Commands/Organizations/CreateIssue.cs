@@ -59,12 +59,12 @@ public class CreateIssueCommandHandler : IRequestHandler<CreateIssueCommand, Iss
             throw new KeyNotFoundException("The specified issue panel does not exist in this organization.");
         }
 
-        // Validate the category belongs to the creator
+        // Validate the category belongs to the creator. A bad body value is a 400, as for org tasks and issue edits.
         var category = await _context.Categories.AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == request.CategoryId && c.UserId == currentUserId, cancellationToken);
         if (category == null)
         {
-            throw new KeyNotFoundException("The specified category was not found for your user.");
+            throw new ValidationException("The specified category was not found for your user.");
         }
 
         var issue = new Issue

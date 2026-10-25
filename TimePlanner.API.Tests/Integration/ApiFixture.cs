@@ -59,6 +59,9 @@ public sealed class ApiFixture : IAsyncLifetime
     /// <summary>Lets a test make a chosen SaveChanges call fail inside the API.</summary>
     public FaultInjectionInterceptor Faults { get; } = new();
 
+    /// <summary>Lets a test hold parallel requests at one point inside the API until all of them got there.</summary>
+    public RaceGate Races { get; } = new();
+
     /// <summary>Counts SQL commands sent by the API while a window is open.</summary>
     public SqlCommandCounter SqlCommands { get; } = new();
 
@@ -75,7 +78,7 @@ public sealed class ApiFixture : IAsyncLifetime
         SetEnvironment("JwtSettings__Issuer", "https://timeplanner.tests/");
         SetEnvironment("JwtSettings__Audience", "https://timeplanner.tests/");
 
-        Factory = new TestApiFactory(Notifications, Emails, Faults, SqlCommands, Clock);
+        Factory = new TestApiFactory(Notifications, Emails, Faults, Races, SqlCommands, Clock);
 
         using var scope = Factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -174,6 +177,7 @@ public sealed class ApiFixture : IAsyncLifetime
         RecordingNotificationService notifications,
         RecordingEmailService emails,
         FaultInjectionInterceptor faults,
+        RaceGate races,
         SqlCommandCounter sqlCommands,
         TestClock clock) : WebApplicationFactory<Program>
     {
@@ -191,7 +195,7 @@ public sealed class ApiFixture : IAsyncLifetime
                     new RecordingNotifier(notifications, sp.GetRequiredService<SignalROrganizationNotifier>()));
 
                 // Adds the interceptor on top of the app's own UseSqlServer(...) configuration.
-                services.ConfigureDbContext<ApplicationDbContext>(options => options.AddInterceptors(faults, sqlCommands));
+                services.ConfigureDbContext<ApplicationDbContext>(options => options.AddInterceptors(faults, races, sqlCommands));
 
                 services.AddSingleton<IStartupFilter, TestClientIp.StartupFilter>();
 

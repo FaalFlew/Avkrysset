@@ -251,6 +251,98 @@ public sealed class FaultInjectionInterceptor : SaveChangesInterceptor
 }
 
 /// <summary>
+/// Holds parallel requests inside the API at one point (a matching SaveChanges, or the start of a transaction) until
+/// all of them got there, so each one has passed its "already exists / still pending?" checks before any of them
+/// writes: the race a handler must survive. Waiting gives up after a few seconds, because a correct handler may stop
+/// the other requests before they reach that point. Arm it with a predicate that matches only the test's own data.
+/// </summary>
+public sealed class RaceGate : ISaveChangesInterceptor, IDbTransactionInterceptor
+{
+    private static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(5);
+
+    private readonly object _gate = new();
+    private Func<DbContext, bool>? _atSave;
+    private bool _atTransactionStart;
+    private int _expected;
+    private TaskCompletionSource _allArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The next <paramref name="requests"/> SaveChanges calls matching <paramref name="when"/> wait for each other.</summary>
+    public IDisposable HoldSaves(int requests, Func<DbContext, bool> when) => Arm(requests, when, atTransactionStart: false);
+
+    /// <summary>The next <paramref name="requests"/> transactions the API begins wait for each other.</summary>
+    public IDisposable HoldTransactionStarts(int requests) => Arm(requests, null, atTransactionStart: true);
+
+    public async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+        DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        await ArriveAsync(eventData.Context is { } context && _atSave is { } when && when(context));
+        return result;
+    }
+
+    public async ValueTask<System.Data.Common.DbTransaction> TransactionStartedAsync(
+        System.Data.Common.DbConnection connection, TransactionEndEventData eventData, System.Data.Common.DbTransaction result,
+        CancellationToken cancellationToken = default)
+    {
+        await ArriveAsync(_atTransactionStart);
+        return result;
+    }
+
+    private IDisposable Arm(int requests, Func<DbContext, bool>? atSave, bool atTransactionStart)
+    {
+        lock (_gate)
+        {
+            _atSave = atSave;
+            _atTransactionStart = atTransactionStart;
+            _expected = requests;
+            _allArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        return new Disarmer(this);
+    }
+
+    private async Task ArriveAsync(bool matches)
+    {
+        Task allArrived;
+        lock (_gate)
+        {
+            if (!matches || _expected <= 0)
+            {
+                return;
+            }
+
+            allArrived = _allArrived.Task;
+            if (--_expected == 0)
+            {
+                _allArrived.TrySetResult();
+            }
+        }
+
+        try
+        {
+            await allArrived.WaitAsync(MaxWait);
+        }
+        catch (TimeoutException)
+        {
+            // The others were stopped earlier (or never came): carry on alone.
+        }
+    }
+
+    private sealed class Disarmer(RaceGate owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                owner._atSave = null;
+                owner._atTransactionStart = false;
+                owner._expected = 0;
+                owner._allArrived.TrySetResult();
+            }
+        }
+    }
+}
+
+/// <summary>
 /// The API's TimeProvider in the tests: the real clock plus an offset that a test can shift for a moment
 /// (e.g. "30 seconds later") and that is reset when the returned handle is disposed.
 /// </summary>
