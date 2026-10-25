@@ -292,9 +292,15 @@ export const useOrgStore = defineStore("orgs", {
       }
     },
 
-    /** Leave an organization (not allowed for the owner). */
+    /** Leave an organization (not allowed for the owner). Already gone (404) counts as left. */
     async leave(orgId: string): Promise<void> {
-      await sessionBound(() => orgService.leaveOrganization(orgId));
+      try {
+        await sessionBound(() => orgService.leaveOrganization(orgId));
+      } catch (error) {
+        // 404: not an active member any more (left already — a double click, another tab — or
+        // removed meanwhile). That is what leaving wanted: carry on as if it just happened.
+        if (httpStatus(error) !== 404) throw error;
+      }
       this.removeLocal(orgId);
     },
 

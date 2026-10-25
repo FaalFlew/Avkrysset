@@ -35,6 +35,7 @@ vi.mock("@/services/orgService", () => ({
     getMyMembership: vi.fn(),
     getOrganization: vi.fn(),
     createOrganization: vi.fn(),
+    leaveOrganization: vi.fn(),
   },
 }));
 
@@ -174,6 +175,21 @@ describe("org list", () => {
     await load;
     expect(store.orgs.map((o) => o.name)).toEqual(["Acme", "Newco"]);
     expect(api.getMyOrganizations).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("leave", () => {
+  it("counts 'already not a member' (404: double click, another tab) as left; other errors still fail", async () => {
+    const store = useOrgStore();
+    signIn("a");
+    store.orgs = [org(ACME, "Acme", "Member"), org("b-org", "Beta", "Member")];
+    api.leaveOrganization.mockRejectedValueOnce(httpError(404));
+    await store.leave(ACME);
+    expect(store.orgs.map((o) => o.name)).toEqual(["Beta"]);
+
+    api.leaveOrganization.mockRejectedValueOnce(httpError(503));
+    await expect(store.leave("b-org")).rejects.toMatchObject({ response: { status: 503 } });
+    expect(store.orgs.map((o) => o.name)).toEqual(["Beta"]);
   });
 });
 

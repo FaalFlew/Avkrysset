@@ -31,6 +31,11 @@ declare module "axios" {
      * when the session changes, no 401 refresh (token refresh, background logout, health ping).
      */
     sessionIndependent?: boolean;
+    /**
+     * A 404 "Organization not found." is an expected answer of this request (e.g. leaving an
+     * organization I already left), not a sign of a lost membership: listeners aren't told.
+     */
+    ignoreOrganizationNotFound?: boolean;
   }
 }
 
@@ -350,7 +355,9 @@ apiService.interceptors.response.use(
     }
 
     // 404 "Organization not found.": the membership may have ended (the caller still gets the error).
-    if (error.response?.status === 404) void notifyIfOrganizationNotFound(url, error);
+    if (error.response?.status === 404 && !originalRequest.ignoreOrganizationNotFound) {
+      void notifyIfOrganizationNotFound(url, error);
+    }
 
     // Check for 401 Unauthorized
     if (error.response?.status === 401 && !originalRequest._retry) {

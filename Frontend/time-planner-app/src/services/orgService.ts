@@ -405,8 +405,13 @@ async function removeMember(orgId: string, userId: string, options: { hardDelete
   });
 }
 
+/**
+ * Leave (not the owner). 404 "Organization not found." when I'm not an active member any more
+ * (left already, e.g. a double click or another tab, or removed meanwhile): orgStore.leave treats
+ * that as done, so it must not count as a lost membership (no "You're not a member" re-check).
+ */
 async function leaveOrganization(orgId: string): Promise<void> {
-  await apiService.post(`${orgPath(orgId)}/members/me/leave`);
+  await apiService.post(`${orgPath(orgId)}/members/me/leave`, undefined, { ignoreOrganizationNotFound: true });
 }
 
 /** My status message in the org (≤ 150 characters; null/empty clears it). */

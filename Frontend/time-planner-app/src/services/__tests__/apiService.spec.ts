@@ -28,6 +28,7 @@ import apiService, {
   type ForbiddenInfo,
   type OrganizationNotFoundInfo,
 } from "../apiService";
+import { orgService } from "../orgService";
 
 const ORG = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
 
@@ -94,8 +95,10 @@ describe("404 Organization not found.", () => {
       [`/organizations/${ORG}/reports/pdf`]: new Blob([JSON.stringify({ message: "Organization not found." })]),
       "/invitations/abc/accept": { message: "Organization not found." }, // not an org URL
     };
+    const leaveUrl = `/organizations/${ORG}/members/me/leave`;
     apiService.defaults.adapter = async (config) => {
-      const response = { data: answers[config.url ?? ""], status: 404, statusText: "", headers: {}, config } as AxiosResponse;
+      const data = config.url === leaveUrl ? { message: "Organization not found." } : answers[config.url ?? ""];
+      const response = { data, status: 404, statusText: "", headers: {}, config } as AxiosResponse;
       throw new AxiosError("Request failed with status code 404", "ERR_BAD_REQUEST", config, {}, response);
     };
     const seen: OrganizationNotFoundInfo[] = [];
@@ -105,6 +108,8 @@ describe("404 Organization not found.", () => {
       // The caller still gets the 404 itself.
       await expect(apiService.get(url)).rejects.toMatchObject({ response: { status: 404 } });
     }
+    // Leaving an org I already left (double click, another tab) answers the same: expected, not a lost membership.
+    await expect(orgService.leaveOrganization(ORG)).rejects.toMatchObject({ response: { status: 404 } });
     await new Promise((resolve) => setTimeout(resolve, 0));
     stop();
 
