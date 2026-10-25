@@ -19,7 +19,6 @@ import SidebarDrawer from "./components/shell/SidebarDrawer.vue";
 import { navItemForShortcut } from "./components/shell/navItems";
 import { useShell } from "./components/shell/useShell";
 import { useWorkspace } from "./components/shell/useWorkspace";
-import { loginLocation } from "./lib/authRedirect";
 import { useAuthStore } from "./stores/authStore";
 import { useTaskStore } from "./stores/taskStore";
 import { useUIStore } from "./stores/uiStore";
@@ -29,6 +28,7 @@ import { installHotkeys, type HotkeyMap } from "./composables/useHotkeys";
 import { useTimeZone } from "./composables/useClock";
 import { installSessionWarmup } from "./composables/useSessionWarmup";
 import { closeSessionBoundUi, onSessionChange } from "./composables/useSessionBound";
+import { useSessionEndRedirect } from "./composables/useSessionEndRedirect";
 import { weekDaysOf, weekRange } from "@/lib/datetime";
 
 const uiStore = useUIStore();
@@ -57,10 +57,7 @@ const showFab = computed(
 
 // A session that ends underneath a signed-in-only page (logout or expiry in another tab) goes to
 // the login page, which brings the user back here afterwards.
-watch(isAuthenticated, (isAuth) => {
-  if (isAuth || !route.meta.requiresAuth) return;
-  void router.replace(loginLocation(route.fullPath, route.meta.authReason)).catch(() => undefined);
-});
+useSessionEndRedirect(router);
 
 // ---------------------------------------------------------------- data loading
 // Monday (DateKey) of the selected ISO week: tasks are refetched only when the week changes

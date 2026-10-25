@@ -50,6 +50,34 @@ const roleText = (role: string) => (role === "Admin" ? "an admin" : "a member");
 const busyInvite = ref<string | null>(null);
 const inviteError = ref<{ id: string; message: string } | null>(null);
 
+/**
+ * The invitation's row is gone (answered, or out of date): if keyboard focus went with it, move
+ * it to the page's first action instead of leaving it on <body>. Focus elsewhere stays put.
+ */
+async function restoreInviteFocus(): Promise<void> {
+  await nextTick();
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected) return;
+  document.querySelector<HTMLElement>("[data-focus-fallback='orgs']")?.focus();
+}
+
+/**
+ * Accept/decline failed. 400/404/409 = expired, withdrawn or already answered meanwhile: the
+ * inbox is out of date and the row may vanish with the refresh, so say why in a toast (an inline
+ * message would disappear with its row). Anything else (network, server) stays inline for a retry.
+ */
+async function inviteFailed(invitation: Invitation, error: unknown, fallback: string): Promise<void> {
+  const message = apiErrorMessage(error, fallback);
+  const status = httpStatus(error);
+  if (status !== 400 && status !== 404 && status !== 409) {
+    inviteError.value = { id: invitation.id, message };
+    return;
+  }
+  uiStore.showToast(message, "error");
+  await orgStore.loadMine();
+  await restoreInviteFocus();
+}
+
 async function accept(invitation: Invitation): Promise<void> {
   if (busyInvite.value) return;
   busyInvite.value = invitation.id;
@@ -60,12 +88,10 @@ async function accept(invitation: Invitation): Promise<void> {
     uiStore.showToast(`You joined ${name}.`, "success", 6000, {
       action: { label: "Open", onClick: () => void router.push(orgPagePath(membership.organizationId)) },
     });
+    await restoreInviteFocus();
   } catch (error) {
     if (isSessionChangedError(error)) return;
-    inviteError.value = { id: invitation.id, message: apiErrorMessage(error, "Couldn't accept the invitation.") };
-    // Expired / no longer pending: the inbox is out of date.
-    const status = httpStatus(error);
-    if (status === 400 || status === 404 || status === 409) void orgStore.loadMine();
+    await inviteFailed(invitation, error, "Couldn't accept the invitation.");
   } finally {
     busyInvite.value = null;
   }
@@ -84,13 +110,10 @@ async function decline(invitation: Invitation): Promise<void> {
   try {
     await orgStore.declineInvitation({ id: invitation.id });
     uiStore.showToast(`Declined the invitation to ${invitation.organizationName}.`, "info");
-    await nextTick();
-    document.querySelector<HTMLElement>("[data-focus-fallback='orgs']")?.focus();
+    await restoreInviteFocus();
   } catch (error) {
     if (isSessionChangedError(error)) return;
-    inviteError.value = { id: invitation.id, message: apiErrorMessage(error, "Couldn't decline the invitation.") };
-    const status = httpStatus(error);
-    if (status === 400 || status === 404 || status === 409) void orgStore.loadMine();
+    await inviteFailed(invitation, error, "Couldn't decline the invitation.");
   } finally {
     busyInvite.value = null;
   }

@@ -4,7 +4,8 @@
  * The preview is anonymous (the token is the secret; the email is masked).
  *   signed out     → Log in / Create account (both come back here), and the token is remembered
  *                    (`tp-pending-invitation`, 7 days) so it survives creating an account and
- *                    confirming the email; plus an anonymous Decline (§8 Q-F, see ANONYMOUS_DECLINE)
+ *                    confirming the email — for the next sign-in only (dropped once this page has
+ *                    been shown signed in); plus an anonymous Decline (§8 Q-F, see ANONYMOUS_DECLINE)
  *   signed in      → Accept / Decline
  *   wrong account  → "Sent to m•••@gmail.com, you're signed in as …" + Log out
  *   not pending    → accepted / declined / withdrawn / expired message
@@ -100,6 +101,9 @@ async function load(): Promise<void> {
   }
   if (phase.value !== "ready") phase.value = "loading";
   loadError.value = "";
+  // Signed in, the remembered invitation has done its job (whatever happens next): later sign-ins
+  // on this device — maybe another account's — must not land here again.
+  if (isAuthenticated.value) clearPendingInvitation();
   try {
     const result = await sessionBound(() => orgService.getInvitationPreview(token.value));
     if (seq !== loadSeq) return;

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
- * AppMoreSheet — the mobile "More" bottom sheet: workspace switcher, the pages of the current
- * workspace that don't fit the tab bar (org Activity / Settings), account (settings, log in /
- * log out) and theme. The "O" hotkey opens it on phones.
+ * AppMoreSheet — the mobile "More" bottom sheet: the pages of the current workspace that don't
+ * fit the tab bar (org Activity / Settings; first, so a long workspace list never pushes them
+ * below the fold), the workspace switcher, account (settings, log in / log out) and theme. The
+ * "O" hotkey opens it on phones.
  */
 import { computed } from "vue";
 import { RouterLink, useRouter } from "vue-router";
@@ -37,11 +38,6 @@ async function logout(): Promise<void> {
 <template>
   <UiDialog v-model:open="open" title="More" presentation="sheet">
     <div class="more">
-      <section class="more__section" aria-labelledby="more-workspace">
-        <h3 id="more-workspace" class="more__label">Workspace</h3>
-        <ContextSwitcher variant="sheet" @navigate="open = false" />
-      </section>
-
       <section v-if="overflowItems.length > 0" class="more__section" aria-labelledby="more-pages">
         <h3 id="more-pages" class="more__label">{{ pagesTitle }}</h3>
         <ul role="list" class="more__pages">
@@ -52,6 +48,11 @@ async function logout(): Promise<void> {
             </RouterLink>
           </li>
         </ul>
+      </section>
+
+      <section class="more__section" aria-labelledby="more-workspace">
+        <h3 id="more-workspace" class="more__label">Workspace</h3>
+        <ContextSwitcher variant="sheet" @navigate="open = false" />
       </section>
 
       <section class="more__section" aria-labelledby="more-account">

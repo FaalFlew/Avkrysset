@@ -1,7 +1,8 @@
 /**
  * Response interceptor: a 403 never refreshes the token or logs out (and notifies listeners with
- * the organization id); a 401 still refreshes once and retries. Requests never leave the process:
- * a fake axios adapter answers them.
+ * the organization id); a 404 "Organization not found." (and only that 404) is reported as a
+ * possibly lost membership; a 401 still refreshes once and retries. Requests never leave the
+ * process: a fake axios adapter answers them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
@@ -21,7 +22,12 @@ vi.mock("@/stores/authStore", () => ({ useAuthStore: () => auth }));
 const routerPush = vi.fn();
 vi.mock("@/router", () => ({ default: { push: routerPush } }));
 
-import apiService, { onForbidden, type ForbiddenInfo } from "../apiService";
+import apiService, {
+  onForbidden,
+  onOrganizationNotFound,
+  type ForbiddenInfo,
+  type OrganizationNotFoundInfo,
+} from "../apiService";
 
 const ORG = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
 
@@ -76,6 +82,37 @@ describe("403 Forbidden", () => {
     await apiService.get(`/organizations/${ORG}`).catch(() => {});
 
     expect(seen.map((s) => s.organizationId)).toEqual([ORG, null]);
+  });
+});
+
+describe("404 Organization not found.", () => {
+  it("reports only the org's own 404 (JSON or a download's Blob), never a missing task or issue", async () => {
+    const answers: Record<string, unknown> = {
+      [`/organizations/${ORG}/tasks/t1`]: { message: "Task not found in this organization." },
+      [`/organizations/${ORG}/issues/i1`]: { message: "Issue not found in this organization." },
+      [`/organizations/${ORG}/board`]: { message: "Organization not found." },
+      [`/organizations/${ORG}/reports/pdf`]: new Blob([JSON.stringify({ message: "Organization not found." })]),
+      "/invitations/abc/accept": { message: "Organization not found." }, // not an org URL
+    };
+    apiService.defaults.adapter = async (config) => {
+      const response = { data: answers[config.url ?? ""], status: 404, statusText: "", headers: {}, config } as AxiosResponse;
+      throw new AxiosError("Request failed with status code 404", "ERR_BAD_REQUEST", config, {}, response);
+    };
+    const seen: OrganizationNotFoundInfo[] = [];
+    const stop = onOrganizationNotFound((info) => seen.push(info));
+
+    for (const url of Object.keys(answers)) {
+      // The caller still gets the 404 itself.
+      await expect(apiService.get(url)).rejects.toMatchObject({ response: { status: 404 } });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    stop();
+
+    expect(seen).toEqual([
+      { url: `/organizations/${ORG}/board`, organizationId: ORG },
+      { url: `/organizations/${ORG}/reports/pdf`, organizationId: ORG },
+    ]);
+    expect(auth.logout).not.toHaveBeenCalled();
   });
 });
 

@@ -68,10 +68,21 @@ describe("postLoginPath", () => {
     const storage = memoryStorage();
     expect(postLoginPath(undefined, storage)).toBe("/");
     savePendingInvitation("tok_123-abc", storage);
-    expect(postLoginPath(undefined, storage)).toBe("/invitations/tok_123-abc");
     expect(postLoginPath("/orgs", storage)).toBe("/orgs");
+    savePendingInvitation("tok_123-abc", storage);
     // An unsafe redirect is ignored (not followed).
     expect(postLoginPath("//evil.example", storage)).toBe("/invitations/tok_123-abc");
+  });
+
+  it("uses a pending invitation for the next sign-in only (not every sign-in on the device)", () => {
+    const storage = memoryStorage();
+    savePendingInvitation("tok_123-abc", storage);
+    expect(postLoginPath(undefined, storage)).toBe("/invitations/tok_123-abc");
+    expect(postLoginPath(undefined, storage)).toBe("/"); // e.g. another account, later
+    // A sign-in that went elsewhere consumed it too.
+    savePendingInvitation("tok_456", storage);
+    expect(postLoginPath("/settings", storage)).toBe("/settings");
+    expect(postLoginPath(undefined, storage)).toBe("/");
   });
 
   it("forgets an invitation after 7 days, and broken entries", () => {
@@ -110,6 +121,8 @@ describe("decideOrgAccess", () => {
     expect(decideOrgAccess("active")).toEqual({ kind: "render" });
     expect(decideOrgAccess("missing")).toEqual({ kind: "redirect", to: "/orgs", message: NOT_A_MEMBER_MESSAGE });
     expect(decideOrgAccess("error")).toEqual({ kind: "error" });
+    // Signed out says nothing about the membership: no toast, no redirect (the login one wins).
+    expect(decideOrgAccess("signed-out")).toEqual({ kind: "wait" });
   });
 });
 

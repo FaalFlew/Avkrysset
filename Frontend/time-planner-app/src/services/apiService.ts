@@ -1,5 +1,6 @@
 // src/services/apiService.ts — the app's axios instance: access token + X-Time-Zone on every
-// request, 401 → one shared token refresh → retry, 403 listeners, and the session guard.
+// request, 401 → one shared token refresh → retry, 403 and "Organization not found." listeners,
+// and the session guard.
 //
 // Session guard (docs/plans/auth-session-race.md): every request of the signed-in session is
 // stamped with `authStore.sessionEpoch` (bumped on login, logout and session clear). When the
@@ -15,7 +16,9 @@ import { getActiveTimeZone } from "@/lib/datetime";
 import {
   isRefreshRefused,
   isSessionChangedError,
+  lostOrganizationId,
   organizationIdFromUrl,
+  readBlobError,
   SessionChangedError,
 } from "@/lib/apiErrors";
 import { trackMutation } from "./slowRequests";
@@ -185,6 +188,37 @@ function notifyForbidden(url: string): void {
   }
 }
 
+// --- 404 "Organization not found." ---
+// Anyone who is not (or no longer) an active member of an organization gets 404 "Organization not
+// found." from its endpoints — a member removed meanwhile never sees a 403. Listeners (the org
+// store) re-check that membership. Other 404s (a task or an issue that is gone) are not reported.
+
+export interface OrganizationNotFoundInfo {
+  url: string;
+  organizationId: string;
+}
+
+const notFoundListeners = new Set<(info: OrganizationNotFoundInfo) => void>();
+
+/** Be told about every 404 "Organization not found." of an `/organizations/{id}/…` request. Returns the unsubscribe function. */
+export function onOrganizationNotFound(listener: (info: OrganizationNotFoundInfo) => void): () => void {
+  notFoundListeners.add(listener);
+  return () => notFoundListeners.delete(listener);
+}
+
+/** Report a 404 if it says the organization is gone (a download's Blob body is read first). */
+async function notifyIfOrganizationNotFound(url: string, error: AxiosError): Promise<void> {
+  const organizationId = lostOrganizationId(url, await readBlobError(error));
+  if (!organizationId) return;
+  for (const listener of [...notFoundListeners]) {
+    try {
+      listener({ url, organizationId });
+    } catch (listenerError) {
+      console.error("404 listener failed:", listenerError);
+    }
+  }
+}
+
 // --- Token refresh ---
 // One refresh per session at a time: every 401 of that session (and the background refresh on
 // app load / tab return) waits for the same one. The server keeps ONE refresh token per user and
@@ -314,6 +348,9 @@ apiService.interceptors.response.use(
       notifyForbidden(url);
       return Promise.reject(error);
     }
+
+    // 404 "Organization not found.": the membership may have ended (the caller still gets the error).
+    if (error.response?.status === 404) void notifyIfOrganizationNotFound(url, error);
 
     // Check for 401 Unauthorized
     if (error.response?.status === 401 && !originalRequest._retry) {
