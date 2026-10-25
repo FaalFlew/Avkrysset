@@ -214,15 +214,77 @@ public sealed class FaultInjectionInterceptor : SaveChangesInterceptor
 /// writes: the race a handler must survive. Waiting gives up after a few seconds, because a correct handler may stop
 /// the other requests before they reach that point. Arm it with a predicate that matches only the test's own data.
 /// </summary>
-public sealed class RaceGate : ISaveChangesInterceptor, IDbTransactionInterceptor
+public sealed class RaceGate : ISaveChangesInterceptor, IDbTransactionInterceptor, IDbCommandInterceptor
 {
     private static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(30);
 
     private readonly object _gate = new();
     private Func<DbContext, bool>? _atSave;
     private bool _atTransactionStart;
     private int _expected;
     private TaskCompletionSource _allArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Func<System.Data.Common.DbCommand, bool>? _pauseWhen;
+    private PausedCommand? _paused;
+
+    /// <summary>
+    /// Stops the first SQL command matching <paramref name="when"/> just before it is sent, until the returned handle
+    /// is disposed: one request has passed its checks (<see cref="PausedCommand.Reached"/>), the test runs a competing
+    /// request to completion, then lets the first one write.
+    /// </summary>
+    public PausedCommand PauseCommand(Func<System.Data.Common.DbCommand, bool> when)
+    {
+        var paused = new PausedCommand();
+        lock (_gate)
+        {
+            _pauseWhen = when;
+            _paused = paused;
+        }
+
+        return paused;
+    }
+
+    public async ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+        System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<System.Data.Common.DbDataReader> result,
+        CancellationToken cancellationToken = default)
+    {
+        await PauseIfMatchedAsync(command);
+        return result;
+    }
+
+    public async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+        System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        await PauseIfMatchedAsync(command);
+        return result;
+    }
+
+    private async Task PauseIfMatchedAsync(System.Data.Common.DbCommand command)
+    {
+        PausedCommand? paused;
+        lock (_gate)
+        {
+            paused = _paused;
+            if (paused is null || _pauseWhen is null || !_pauseWhen(command))
+            {
+                return;
+            }
+
+            _paused = null; // the first match only
+            _pauseWhen = null;
+        }
+
+        paused.Arrive();
+        try
+        {
+            await paused.Released.WaitAsync(MaxPause);
+        }
+        catch (TimeoutException)
+        {
+            // Never block the API for good.
+        }
+    }
 
     /// <summary>The next <paramref name="requests"/> SaveChanges calls matching <paramref name="when"/> wait for each other.</summary>
     public IDisposable HoldSaves(int requests, Func<DbContext, bool> when) => Arm(requests, when, atTransactionStart: false);
@@ -298,6 +360,22 @@ public sealed class RaceGate : ISaveChangesInterceptor, IDbTransactionIntercepto
             }
         }
     }
+}
+
+/// <summary>A command held by <see cref="RaceGate.PauseCommand"/>; disposing it lets the command go.</summary>
+public sealed class PausedCommand : IDisposable
+{
+    private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the matching command is about to be sent.</summary>
+    public Task Reached => _reached.Task;
+
+    internal Task Released => _released.Task;
+
+    internal void Arrive() => _reached.TrySetResult();
+
+    public void Dispose() => _released.TrySetResult();
 }
 
 /// <summary>

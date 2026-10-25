@@ -229,9 +229,10 @@ public sealed class OrganizationTransactionTests
         var body = new { organizationId = org.Id, newOwnerUserId = admin.Id };
         var before = _fixture.Notifications.EventsFor(org.Id).Length;
 
+        // Fails the role swap, after the organization was already handed over in the same transaction.
         using (_fixture.Faults.Arm(
-                   ctx => ctx.ChangeTracker.Entries<Organization>()
-                       .Any(e => e.Entity.Id == org.Id && e.State == EntityState.Modified),
+                   ctx => ctx.ChangeTracker.Entries<OrganizationMembership>()
+                       .Any(e => e.Entity.OrganizationId == org.Id && e.State == EntityState.Modified),
                    () => new InvalidOperationException("Forced failure inside the transaction.")))
         {
             var failed = await owner.Client.PostAsJsonAsync(url, body);
