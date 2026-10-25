@@ -132,9 +132,17 @@ function focusIsLost(): boolean {
 }
 
 // ------------------------------------------------------------------ issue actions
+/** After an Undo (toast button or Ctrl/⌘+Z) the card re-renders elsewhere: keep focus on it. */
+function refocusAfterUndo(issueId: string | null | undefined): void {
+  if (!issueId) return;
+  void nextTick(() => {
+    if (focusIsLost()) focusCard(issueId);
+  });
+}
+
 async function moveIssue(issue: Issue, panelId: string, viaKeyboard: boolean): Promise<void> {
   const before = positionOf(issue);
-  const pending = store.moveIssue(issue.id, panelId);
+  const pending = store.moveIssue(issue.id, panelId, { afterUndo: (ok) => ok && refocusAfterUndo(issue.id) });
   if (viaKeyboard) {
     await nextTick();
     // Desktop: the card is in its new column. Phones: it left the panel on screen.
@@ -149,7 +157,7 @@ async function moveIssue(issue: Issue, panelId: string, viaKeyboard: boolean): P
 
 async function deleteIssue(issue: Issue): Promise<void> {
   const before = positionOf(issue);
-  const pending = store.deleteIssue(issue.id);
+  const pending = store.deleteIssue(issue.id, { afterUndo: (restored) => refocusAfterUndo(restored?.id) });
   await nextTick();
   if (focusIsLost() || !cardButton(issue.id)) focusNeighbour(before);
   await pending;

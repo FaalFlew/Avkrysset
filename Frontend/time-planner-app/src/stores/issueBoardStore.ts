@@ -181,9 +181,14 @@ export const useIssueBoardStore = defineStore("issueBoard", {
 
     /**
      * Move an issue to another panel (drag, the card's "Move to…" menu, or M). Resolves true when
-     * the server accepted it. `undoable` offers Undo in the success toast.
+     * the server accepted it. `undoable` (default) offers Undo in the success toast; `afterUndo`
+     * runs once that Undo settled (the view puts focus back on the card).
      */
-    async moveIssue(issueId: string, toPanelId: string, options: { undoable?: boolean } = {}): Promise<boolean> {
+    async moveIssue(
+      issueId: string,
+      toPanelId: string,
+      options: { undoable?: boolean; afterUndo?: (ok: boolean) => void } = {}
+    ): Promise<boolean> {
       const orgId = this.orgId;
       const epoch = this.epoch;
       if (!orgId || !this.board || this.isBusy(issueId)) return false;
@@ -225,6 +230,7 @@ export const useIssueBoardStore = defineStore("issueBoard", {
               if (!this.isCurrent(orgId, epoch)) return;
               void this.moveIssue(move.issue.id, move.fromPanelId, { undoable: false }).then((ok) => {
                 if (ok) ui.announce(`Moved ${quoted(move.issue.title)} back to ${fromName}.`);
+                options.afterUndo?.(ok);
               });
             },
           },
@@ -234,10 +240,10 @@ export const useIssueBoardStore = defineStore("issueBoard", {
     },
 
     /**
-     * Delete an issue (optimistic; Undo re-creates it). A 404 means it is already gone, which is
-     * what we wanted: no error.
+     * Delete an issue (optimistic; Undo re-creates it, then `afterUndo` gets the new issue). A 404
+     * means it is already gone, which is what we wanted: no error.
      */
-    async deleteIssue(issueId: string): Promise<boolean> {
+    async deleteIssue(issueId: string, options: { afterUndo?: (restored: Issue | null) => void } = {}): Promise<boolean> {
       const orgId = this.orgId;
       const epoch = this.epoch;
       if (!orgId || !this.board || this.isBusy(issueId)) return false;
@@ -266,7 +272,10 @@ export const useIssueBoardStore = defineStore("issueBoard", {
       if (!this.isCurrent(orgId, epoch)) return true;
       ui.showToast(`Deleted ${quoted(snapshot.title)}`, "info", 6000, {
         undo: true,
-        action: { label: "Undo", onClick: () => void this.restoreIssue(orgId, epoch, snapshot) },
+        action: {
+          label: "Undo",
+          onClick: () => void this.restoreIssue(orgId, epoch, snapshot).then((restored) => options.afterUndo?.(restored)),
+        },
       });
       return true;
     },
