@@ -4,38 +4,29 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.IdentityModel.Tokens;
 using TimePlanner.API.Models;
-using Microsoft.EntityFrameworkCore; // Add this
-using TimePlanner.API.Data; // Add this
-using TimePlanner.API.Models.Organization; // Add this
-
 
 namespace TimePlanner.API.Services;
 
 public class TokenService : ITokenService
 {
     private readonly IConfiguration _configuration;
-    private readonly ApplicationDbContext _context; // Add this
 
-
-    public TokenService(IConfiguration configuration, ApplicationDbContext context)
+    public TokenService(IConfiguration configuration)
     {
         _configuration = configuration;
-        _context = context; // Add this
     }
 
-    // CHANGE GenerateTokens to be async to allow for DB query
-    public async Task<(string accessToken, string refreshToken)> GenerateTokensAsync(User user)
-    {
-        var accessToken = await GenerateAccessTokenAsync(user); // Make async
-        var refreshToken = GenerateRefreshToken();
-
-        return (accessToken, refreshToken);
-    }
+    public Task<(string accessToken, string refreshToken)> GenerateTokensAsync(User user) =>
+        Task.FromResult((CreateAccessToken(user), GenerateRefreshToken()));
 
     /// <summary>
     /// Generates the short-lived JWT used to access protected API endpoints.
+    /// It carries no organization memberships: those change while a token is valid, so every organization endpoint
+    /// and the real-time hub read them from the database.
     /// </summary>
-    public async Task<string> GenerateAccessTokenAsync(User user)
+    public Task<string> GenerateAccessTokenAsync(User user) => Task.FromResult(CreateAccessToken(user));
+
+    private string CreateAccessToken(User user)
     {
         var jwtSettings = _configuration.GetSection("JwtSettings");
         var secretKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings["Secret"]!));
@@ -47,20 +38,6 @@ public class TokenService : ITokenService
             new(JwtRegisteredClaimNames.Email, user.Email!),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
-
-        // --- NEW LOGIC: ADD ORGANIZATION MEMBERSHIP CLAIMS ---
-        var memberships = await _context.OrganizationMemberships
-            .AsNoTracking()
-            .Where(m => m.UserId == user.Id && m.Status == MembershipStatus.Active)
-            .Select(m => new { m.OrganizationId, m.Role })
-            .ToListAsync();
-
-        foreach (var membership in memberships)
-        {
-            // We'll add a custom claim for each active membership.
-            // Format: "organizationId:Role" e.g., "guid-guid-guid:Admin"
-            claims.Add(new Claim("organization_membership", $"{membership.OrganizationId}:{membership.Role}"));
-        }
 
         var tokenDescriptor = new SecurityTokenDescriptor
         {

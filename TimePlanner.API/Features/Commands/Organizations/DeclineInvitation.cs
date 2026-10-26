@@ -18,11 +18,14 @@ public class DeclineInvitationCommandHandler : IRequestHandler<DeclineInvitation
 {
     private readonly ApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
+    private readonly IOrganizationNotificationService _notificationService;
 
-    public DeclineInvitationCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService)
+    public DeclineInvitationCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService,
+        IOrganizationNotificationService notificationService)
     {
         _context = context;
         _currentUserService = currentUserService;
+        _notificationService = notificationService;
     }
 
     public async Task Handle(DeclineInvitationCommand request, CancellationToken cancellationToken)
@@ -44,6 +47,9 @@ public class DeclineInvitationCommandHandler : IRequestHandler<DeclineInvitation
         await EnsurePendingAsync(_context, invitation, cancellationToken);
 
         await AnswerAsync(_context, invitation.Id, InvitationStatus.Declined, _currentUserService.UserId, cancellationToken);
+
+        await _notificationService.InvitationsChanged(invitation.OrganizationId);
+        await _notificationService.MyInvitationsChanged(invitation.InvitedUserEmail);
     }
 
     /// <summary>

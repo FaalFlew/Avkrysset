@@ -50,7 +50,7 @@ public sealed class OrganizationRaceTests
         Assert.Equal(new[] { taskId }, await db.Tasks.IgnoreQueryFilters().Where(t => t.Title == title).Select(t => t.Id).ToListAsync());
         Assert.Equal(taskId, await db.Issues.IgnoreQueryFilters().Where(i => i.Id == issueId).Select(i => i.ConvertedToTaskItemId).SingleAsync());
         Assert.Equal(1, await db.TaskAssignments.IgnoreQueryFilters().CountAsync(a => a.TaskItemId == taskId));
-        Assert.Equal(new[] { "TaskCreated", "IssueDeleted" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before));
+        Assert.Equal(new[] { "TaskCreated", "IssueUpdated" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before));
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class OrganizationRaceTests
         Assert.Equal((OrganizationRoles.Admin, MembershipStatus.Active), (membership.Role, membership.Status));
         Assert.Equal(InvitationStatus.Accepted,
             await db.OrganizationInvitations.IgnoreQueryFilters().Where(i => i.Id == invitationId).Select(i => i.Status).SingleAsync());
-        Assert.Equal(new[] { "MemberJoined" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before));
+        Assert.Equal(new[] { "MemberJoined", "InvitationsChanged" }, _fixture.Notifications.EventsFor(org.OrgId).Skip(before));
     }
 
     [Fact]

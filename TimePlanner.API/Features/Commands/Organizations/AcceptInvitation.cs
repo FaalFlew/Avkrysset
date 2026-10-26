@@ -96,6 +96,9 @@ public class AcceptInvitationCommandHandler : IRequestHandler<AcceptInvitationCo
             await _notificationService.MemberJoined(invitation.OrganizationId, membershipDto);
         }
 
+        await _notificationService.InvitationsChanged(invitation.OrganizationId);
+        await _notificationService.MyInvitationsChanged(invitation.InvitedUserEmail);
+
         return membershipDto;
     }
 }

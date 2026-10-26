@@ -5,6 +5,7 @@ using TimePlanner.API.Data;
 using TimePlanner.API.DTOs;
 using TimePlanner.API.Exceptions;
 using TimePlanner.API.Features.Commands.Tasks;
+using TimePlanner.API.Features.Queries.Organizations;
 using TimePlanner.API.Features.Queries.Tasks;
 using TimePlanner.API.Models;
 using TimePlanner.API.Models.Organization;
@@ -149,9 +150,9 @@ public class PromoteIssueToTaskCommandHandler : IRequestHandler<PromoteIssueToTa
         var taskDto = await TaskProjections.LoadAsync(_context, task.Id, cancellationToken);
 
         // Only after the commit, and only once even if the transaction was retried.
-        // Send two notifications: one for the new task, one for the removed issue.
+        // The new task, and the issue now carrying convertedToTaskId (it stays on the board as "Scheduled").
         await _notificationService.TaskCreated(request.OrganizationId, taskDto);
-        await _notificationService.IssueDeleted(request.OrganizationId, issue.IssuePanelId, request.IssueId);
+        await _notificationService.IssueUpdated(request.OrganizationId, await IssueProjections.LoadAsync(_context, issue.Id, cancellationToken));
 
         return taskDto.WithCapabilities(
             TaskCapabilities.For(task.OrganizationId, task.UserId, currentUserId.Value, membership.Role));

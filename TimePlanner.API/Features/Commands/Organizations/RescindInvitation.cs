@@ -16,11 +16,14 @@ public class RescindInvitationCommandHandler : IRequestHandler<RescindInvitation
 {
     private readonly ApplicationDbContext _context;
     private readonly ICurrentUserService _currentUserService;
+    private readonly IOrganizationNotificationService _notificationService;
 
-    public RescindInvitationCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService)
+    public RescindInvitationCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService,
+        IOrganizationNotificationService notificationService)
     {
         _context = context;
         _currentUserService = currentUserService;
+        _notificationService = notificationService;
     }
 
     public async Task Handle(RescindInvitationCommand request, CancellationToken cancellationToken)
@@ -48,5 +51,8 @@ public class RescindInvitationCommandHandler : IRequestHandler<RescindInvitation
         // 409 when the invitee answered meanwhile (a rescind must not overwrite an acceptance).
         await DeclineInvitationCommandHandler.AnswerAsync(
             _context, invitation.Id, InvitationStatus.Rescinded, currentUserId, cancellationToken);
+
+        await _notificationService.InvitationsChanged(request.OrganizationId);
+        await _notificationService.MyInvitationsChanged(invitation.InvitedUserEmail);
     }
 }

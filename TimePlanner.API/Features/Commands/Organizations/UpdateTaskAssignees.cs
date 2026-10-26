@@ -103,7 +103,8 @@ public class UpdateTaskAssigneesCommandHandler : IRequestHandler<UpdateTaskAssig
             // One query for the notification payload (capabilities are per viewer, so none are sent).
             var updatedTask = await TaskProjections.LoadAsync(_context, task.Id, cancellationToken);
 
-            await _notificationService.TaskUpdated(request.OrganizationId, updatedTask);
+            // Also reaches members who were just unassigned, so their planners drop the task.
+            await _notificationService.TaskUpdated(request.OrganizationId, updatedTask, currentAssigneeIds);
         }
     }
 }
