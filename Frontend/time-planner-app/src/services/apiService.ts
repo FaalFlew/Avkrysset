@@ -1,5 +1,6 @@
 // src/services/apiService.ts — the app's axios instance: access token + X-Time-Zone on every
-// request, 401 → one shared token refresh → retry, 403 listeners, and the session guard.
+// request, 401 → one shared token refresh → retry, 403 and "Organization not found." listeners,
+// and the session guard.
 //
 // Session guard (docs/plans/auth-session-race.md): every request of the signed-in session is
 // stamped with `authStore.sessionEpoch` (bumped on login, logout and session clear). When the
@@ -15,7 +16,9 @@ import { getActiveTimeZone } from "@/lib/datetime";
 import {
   isRefreshRefused,
   isSessionChangedError,
+  lostOrganizationId,
   organizationIdFromUrl,
+  readBlobError,
   SessionChangedError,
 } from "@/lib/apiErrors";
 import { trackMutation } from "./slowRequests";
@@ -28,6 +31,11 @@ declare module "axios" {
      * when the session changes, no 401 refresh (token refresh, background logout, health ping).
      */
     sessionIndependent?: boolean;
+    /**
+     * A 404 "Organization not found." is an expected answer of this request (e.g. leaving an
+     * organization I already left), not a sign of a lost membership: listeners aren't told.
+     */
+    ignoreOrganizationNotFound?: boolean;
   }
 }
 
@@ -185,6 +193,37 @@ function notifyForbidden(url: string): void {
   }
 }
 
+// --- 404 "Organization not found." ---
+// Anyone who is not (or no longer) an active member of an organization gets 404 "Organization not
+// found." from its endpoints — a member removed meanwhile never sees a 403. Listeners (the org
+// store) re-check that membership. Other 404s (a task or an issue that is gone) are not reported.
+
+export interface OrganizationNotFoundInfo {
+  url: string;
+  organizationId: string;
+}
+
+const notFoundListeners = new Set<(info: OrganizationNotFoundInfo) => void>();
+
+/** Be told about every 404 "Organization not found." of an `/organizations/{id}/…` request. Returns the unsubscribe function. */
+export function onOrganizationNotFound(listener: (info: OrganizationNotFoundInfo) => void): () => void {
+  notFoundListeners.add(listener);
+  return () => notFoundListeners.delete(listener);
+}
+
+/** Report a 404 if it says the organization is gone (a download's Blob body is read first). */
+async function notifyIfOrganizationNotFound(url: string, error: AxiosError): Promise<void> {
+  const organizationId = lostOrganizationId(url, await readBlobError(error));
+  if (!organizationId) return;
+  for (const listener of [...notFoundListeners]) {
+    try {
+      listener({ url, organizationId });
+    } catch (listenerError) {
+      console.error("404 listener failed:", listenerError);
+    }
+  }
+}
+
 // --- Token refresh ---
 // One refresh per session at a time: every 401 of that session (and the background refresh on
 // app load / tab return) waits for the same one. The server keeps ONE refresh token per user and
@@ -222,6 +261,36 @@ export async function refreshSessionInBackground(): Promise<boolean> {
   } catch (error) {
     if (!isSessionChangedError(error)) console.warn("Background token refresh failed; the next request retries it.", error);
     return false;
+  }
+}
+
+/**
+ * Refresh for a client that can't rely on a 401 retry (the organization hub needs a valid access
+ * token before it connects). Same rules as the 401 handler: a refresh the server refuses
+ * (400/401/403, or no refresh token at all) ends the session — logout + the login page with
+ * "session expired" — while a cold or unreachable server keeps it (try again later).
+ * - "refreshed": new tokens are stored;
+ * - "unavailable": the server couldn't be reached / failed; the session stays as it is;
+ * - "ended": the session is over (refused here, or it changed meanwhile).
+ */
+export async function refreshSessionOrEnd(): Promise<"refreshed" | "unavailable" | "ended"> {
+  const auth = await getAuthStore();
+  if (!auth.isAuthenticated) return "ended";
+  if (!auth.refreshToken) {
+    await auth.logout();
+    redirectToLogin({ sessionExpired: "true" });
+    return "ended";
+  }
+  const epoch = auth.sessionEpoch;
+  try {
+    await refreshSession(auth);
+    return auth.sessionEpoch === epoch ? "refreshed" : "ended";
+  } catch (error) {
+    if (isSessionChangedError(error) || auth.sessionEpoch !== epoch) return "ended";
+    if (!isRefreshRefused(error)) return "unavailable";
+    await auth.logout();
+    redirectToLogin({ sessionExpired: "true" });
+    return "ended";
   }
 }
 
@@ -313,6 +382,11 @@ apiService.interceptors.response.use(
       request?.finish();
       notifyForbidden(url);
       return Promise.reject(error);
+    }
+
+    // 404 "Organization not found.": the membership may have ended (the caller still gets the error).
+    if (error.response?.status === 404 && !originalRequest.ignoreOrganizationNotFound) {
+      void notifyIfOrganizationNotFound(url, error);
     }
 
     // Check for 401 Unauthorized

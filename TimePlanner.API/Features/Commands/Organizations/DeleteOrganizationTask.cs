@@ -49,9 +49,10 @@ public class DeleteOrganizationTaskCommandHandler : IRequestHandler<DeleteOrgani
             throw new ForbiddenException("Only an organization admin or the task's creator can delete this task.");
         }
 
+        var assigneeIds = task.Assignments.Select(a => a.AssigneeId).ToList();
         _context.Tasks.Remove(task); // This will cascade delete the assignments as configured.
         await _context.SaveChangesAsync(cancellationToken);
-        await _notificationService.TaskDeleted(request.OrganizationId, request.TaskId);
+        await _notificationService.TaskDeleted(request.OrganizationId, request.TaskId, assigneeIds);
 
     }
 }

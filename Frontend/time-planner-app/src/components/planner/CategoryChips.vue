@@ -98,9 +98,10 @@ defineExpose({
   padding: 2px;
   margin: -2px;
 }
-@media (pointer: coarse) {
+/* Touch screens and phones: 40px chips (below), still three rows plus a peek of the fourth. */
+@media (pointer: coarse), (max-width: 767.98px) {
   .category-chips__group {
-    max-height: 132px;
+    max-height: 144px;
   }
 }
 .chip {
@@ -121,9 +122,10 @@ defineExpose({
   transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
 }
-@media (pointer: coarse) {
+/* Touch targets ≥ 40px on touch screens and phones (the desktop look stays compact). */
+@media (pointer: coarse), (max-width: 767.98px) {
   .chip {
-    height: 36px;
+    height: 40px;
   }
 }
 .chip:hover {

@@ -17,6 +17,7 @@ import {
   taskCapabilities,
 } from "@/lib/taskAccess";
 import { formatTaskLabel } from "@/lib/plannerFormat";
+import { assigneeBadge } from "@/lib/orgSchedule";
 import type { Task } from "@/types";
 
 const base: Task = {
@@ -74,6 +75,16 @@ describe("labels", () => {
     expect(orgMonogram("Ørsted")).toBe("Ø");
     expect(orgMonogram("")).toBe("•");
     expect(orgMonogram(null)).toBe("•");
+    // Letters and digits only (any script): markup or symbols in a name never reach the badge.
+    expect(orgMonogram("Max <img src=x>")).toBe("MI");
+    expect(orgMonogram("<<Øyvind>> åsen")).toBe("ØÅ");
+    expect(orgMonogram("🚀 2nd team")).toBe("2T");
+    expect(orgMonogram("<> !!")).toBe("•");
+  });
+
+  it("assignee initials fall back to the email when the name has no letters", () => {
+    const badge = assigneeBadge({ assignees: [{ userId: "u1", displayName: "<>", email: "kari@example.test" }] }, null);
+    expect(badge?.initials).toBe("K");
   });
 
   it("screen-reader label names the organization", () => {

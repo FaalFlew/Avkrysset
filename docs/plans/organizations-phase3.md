@@ -1,6 +1,6 @@
 # Phase 3 — Organizations frontend + backend support (implementation spec)
 
-Status: **PLAN, 2026-10-24.** This replaces §5 of `pdf-export-and-organizations.md` and checks it against the code at `6ea08e3`
+Status: **DONE, 2026-10-26** (branches `feature/org-api` … `feature/org-realtime`; reviews in the orchestrator notes). Planned 2026-10-24. This replaces §5 of `pdf-export-and-organizations.md` and checks it against the code at `6ea08e3`
 (`feature/organizations`). D1–D9 and Q1–Q16 there are approved and still apply; this file doesn't repeat them. Line references are
 to `6ea08e3`.
 How to read it: find your sub-phase in §5, then read the §2/§3 contracts it touches, then §6 (permissions) and §7 (tests).
@@ -121,7 +121,7 @@ ProfileDto /*E*/ { id; email; displayName: string|null }
 | C | `GET /organizations/{id}/members/me` | → 200 `MembershipDto` | **404 unless Active** | O A M |
 | E | `GET /organizations/{id}/members/selectable` | → 200 `SelectableMemberDto[]` (Active) | 403 | O A |
 | C | `PUT /organizations/{id}/members/{userId}/role` | `{organizationId, userId, newRole: "Admin"\|"Member"}` → 204 | 400 owner target, 403 (A demoting A), **404 target not Active** | O A |
-| E | `DELETE /organizations/{id}/members/{userId}?hardDeleteTasks=false` | → 204 (idempotent) | 409 owner target, 403 | O A (see §8 Q-E) |
+| E | `DELETE /organizations/{id}/members/{userId}?hardDeleteTasks=false` | → 204 (idempotent) | 409 owner target, 403 | O; A only for Member targets (403 for an Admin target, §8 Q-E) |
 | E | `POST /organizations/{id}/members/me/leave` | → 204 | 409 owner | A M |
 | E | `PUT /organizations/{id}/members/me/settings` | `{organizationId, statusMessage ≤150 \| null}` → 204 | 400 | O A M |
 | E | `POST /organizations/{id}/transfer-ownership` | `{organizationId, newOwnerUserId}` → 204 (target must be an active Admin) | 400, 403 | O |
@@ -221,8 +221,9 @@ the first "Joined".
   `HubConnectionRegistry` (`OnDisconnectedAsync` removes them). The hub stops reading the `organization_membership` claims; drop
   those claims from `TokenService` (nothing else reads them).
 - **Hub method**: `Subscribe(organizationId: string) → { organizationId, role }`. It re-checks Active membership in the DB and
-  (re)adds the connection to the right groups. Otherwise it throws `HubException("Organization not found.")`. The client calls it
-  when it enters an org route and after joining, accepting or creating.
+  (re)adds the connection to the right groups, then checks again (a removal/demotion committed in between is put right).
+  Otherwise it answers `{ organizationId, role: null }` (an expected answer, not logged as an error; 3G review N1). The client
+  calls it when it enters an org route and after joining, accepting or creating.
 - **Server-side group upkeep** (notifier + registry, after the commit, after sending the event): join/accept → add all of the
   user's connections. Role change / transfer → add to or remove from `:admins`. Leave/remove → send the event, then remove from
   both groups. Org delete → send, then remove everyone.
@@ -312,8 +313,12 @@ Edits to 3B files must be additive. Ownership:
 ### 5.0 Manual verification recipe (every sub-phase)
 - API (PowerShell): `$env:ConnectionStrings__DefaultConnection="Server=(localdb)\MSSQLLocalDB;Database=TimePlannerDb_<phase>_<rand>;Trusted_Connection=True;TrustServerCertificate=True"`,
   `$env:Serilog__WriteTo__1__Args__path="<scratchpad>\apilogs\log-.txt"`, `$env:JwtSettings__Secret="<test value, 64 chars>"`,
-  `$env:PostmarkSettings__ServerToken=""` (the real secrets file is loaded otherwise), `$env:FrontendBaseUrl="http://localhost:<vite>"`.
-  Then `dotnet ef database update` (same env), then `dotnet run --urls http://localhost:<api>`.
+  `$env:FrontendBaseUrl="http://localhost:<vite>"`. Then `dotnet ef database update` (same env), then run the API.
+  **Email safety:** in PowerShell `$env:PostmarkSettings__ServerToken=""` DELETES the variable, so the real token in
+  `appsettings.Secrets.json` would load. Run the API from a content root without that file: a git worktree's `TimePlanner.API`
+  (worktrees never contain it), or in the main checkout `dotnet <TimePlanner.API.dll> --contentRoot <scratch folder holding
+  copies of appsettings.json + appsettings.Development.json> --urls http://localhost:<api>`. Git Bash `export
+  PostmarkSettings__ServerToken=` (empty value) also works. Check that the first email logs "Postmark Server Token is not configured."
 - Vite: `$env:VITE_API_BASE_URL="http://localhost:<api>/api"; npx vite --port <unique> --strictPort` (never the production
   `.env` URL).
 - Two users at once: storage is per origin, so drive user A in your own browser-pane tab and users B/C through a small Node script
@@ -494,7 +499,7 @@ Edits to 3B files must be additive. Ownership:
 | View/copy join codes | ✓ | ✓ | ✗ | **API: Owner only → 3A (Q8)** |
 | Invite, list/rescind invites | ✓ | ✓ | ✗ | |
 | Change role | ✓ | ✓ promote only; ◐ demote an admin "Only the owner…" | ✗ | owner target ✗ |
-| Remove member | ✓ | ✓ (target Admin: see §8 Q-E) | ✗ | owner target ✗ |
+| Remove member | ✓ | ✓ (not an Admin target — Owner only, §8 Q-E) | ✗ | owner target ✗ |
 | Leave | ◐ "Transfer ownership first" | ✓ | ✓ | |
 | Own status message | ✓ | ✓ | ✓ | |
 | See every member's schedule, member filter | ✓ | ✓ | ✗ (own tasks only, Q6) | **hub sends all tasks to all → 3F** |
@@ -526,7 +531,7 @@ Other places where the API disagrees and 3A/3F fix it: `members/me` 200 for form
   `WithUrl(".../hubs/organization?access_token=…", o => { o.HttpMessageHandlerFactory = _ => server.CreateHandler(); o.Transports = LongPolling; })`).
   Cases: no token → 401. A user who joined after their token was issued gets events. A removed member stops getting events. A
   member does not get `TaskCreated` for someone else's task, gets it for their own, and the admin gets both. `Subscribe` to a
-  foreign org → HubException.
+  foreign org → `role: null` and no events.
 - **3B**: the `can()` matrix as a table test (every §6 row × role) + `taskCapabilitiesFor` parity with the server table.
   `safeRedirect` (open-redirect cases). `decideOrgAccess` (missing → `/orgs`, error → error state). `orgStore` drops answers from a
   previous session epoch. `formatZoneLabel`/`zoneDiffersFromActive` (DST, +05:45, alias names; runs in all 13 zone projects).
@@ -546,11 +551,13 @@ Other places where the API disagrees and 3A/3F fix it: `members/me` 200 for form
 
 ## 8. Open questions (new; recommendation in bold)
 
+**DECIDED 2026-10-24: the owner approved every recommendation below (Q-A to Q-F).**
+
 | # | Question | Recommendation |
 |---|---|---|
 | Q-A | Q6 (members see only their own tasks) conflicts with Q7 (every member reads the whole activity feed, including task titles). | **Members see task activity only for tasks assigned to them**; member, board and org events stay visible to all. |
 | Q-B | Activity source: keep it derived from existing tables (no migration, but no who-removed-whom history beyond `UpdatedBy`, no deletes, latest update only), or add an append-only `OrganizationActivities` table written by every handler? | **Derived in Phase 3**; put the event table in the backlog (it fits with Phase 4 exports). |
 | Q-C | Copy/paste in the org schedule (backlog item 3). | **Paste into an org schedule creates an org task in that org** (assignees as in 3C; a member → self); the personal planner always pastes personal copies. |
 | Q-D | Board: converted issues disappear today, while the plan mentions a "Scheduled" badge; there is no ordering column. | **A "Show scheduled" toggle (off by default) using `includeScheduled`; no within-panel or panel reordering in Phase 3** (oldest first; no migration). |
-| Q-E | An Admin can remove another Admin today, but can't demote one (only the Owner can). | **Only the Owner may remove an Admin** (403 for admins), consistent with demotion. Business-rule change → needs a yes. |
+| Q-E | An Admin can remove another Admin today, but can't demote one (only the Owner can). | **Only the Owner may remove an Admin** (403 for admins), consistent with demotion. Business-rule change — approved by the owner. |
 | Q-F | Invitation preview and decline by token without signing in. | **Yes, both anonymous.** The 256-bit token is the secret; the preview shows a masked email. Accept still needs the matching account. |

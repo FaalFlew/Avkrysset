@@ -64,7 +64,7 @@ public class MoveIssueCommandHandler : IRequestHandler<MoveIssueCommand>
                 .FirstOrDefaultAsync(i => i.Id == request.IssueId && i.OrganizationId == request.OrganizationId, cancellationToken));
         }
 
-        await _notificationService.IssueMoved(request.OrganizationId, request.IssueId, request.NewPanelId);
+        await _notificationService.IssueMoved(request.OrganizationId, request.IssueId, issue.IssuePanelId, request.NewPanelId);
 
     }
 
