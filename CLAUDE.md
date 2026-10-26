@@ -54,6 +54,9 @@ Current roadmap: `docs/plans/pdf-export-and-organizations.md` (phases, decisions
 - **Ports:** pick a unique Vite port per agent (`npx vite --port <n> --strictPort`); the browser pane is shared — create your own tab
   and check `location.origin` before running scripts in it. Reset viewport emulation and clear seeded storage when done.
 - Guest mode (not signed in, localStorage) needs no backend; signed-in testing needs a local API on LocalDB.
+- **Email:** PowerShell `$env:X=""` deletes a variable, so `$env:PostmarkSettings__ServerToken=""` does NOT blank the real token
+  from `appsettings.Secrets.json`. Run local APIs from a content root without that file (a git worktree, or `--contentRoot <copy
+  of appsettings.json>`), or use Git Bash `export PostmarkSettings__ServerToken=`; the log must say "Postmark Server Token is not configured."
 - The hidden browser pane throttles animation frames; synthetic pointer events can't reproduce native touch/scroll arbitration.
 
 ## Git workflow
