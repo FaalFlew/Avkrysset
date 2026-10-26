@@ -12,3 +12,16 @@ export interface DataTableRow {
   id: string;
   cells: Record<string, string>;
 }
+
+/** A KpiTiles tile (KpiTiles `items` overrides the default four). */
+export interface KpiTile {
+  id: string;
+  label: string;
+  value: string;
+  sub: string;
+  /** Category color shown as a dot before the value. */
+  dot?: string | null;
+  /** Long values (names) use a smaller size and truncate. */
+  text?: boolean;
+  title?: string;
+}

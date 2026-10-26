@@ -54,12 +54,19 @@ export function managedMessage(task: Pick<Task, "organizationName">): string {
   return `This task is managed in ${organizationLabel(task)}.`;
 }
 
-/** One or two letters for an org badge: "Acme" → "A", "Blue Sky Labs" → "BS". */
+/**
+ * One or two letters for a badge: "Acme" → "A", "Blue Sky Labs" → "BS", "Øyvind Ås" → "ØÅ". Only
+ * letters and digits count (any script), so "Max <img…" gives "MI", never "M<"; "•" when the
+ * name has none.
+ */
 export function orgMonogram(name: string | null | undefined): string {
-  const words = (name ?? "").trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return "•";
-  const letters = words.length === 1 ? Array.from(words[0]!).slice(0, 1) : words.slice(0, 2).map((w) => Array.from(w)[0]!);
-  return letters.join("").toLocaleUpperCase();
+  const initials = (name ?? "")
+    .trim()
+    .split(/\s+/)
+    .map((word) => word.match(/[\p{L}\p{N}]/u)?.[0])
+    .filter((c): c is string => !!c);
+  if (initials.length === 0) return "•";
+  return initials.slice(0, 2).join("").toLocaleUpperCase();
 }
 
 /** Same wording as the server's 409 for personal-vs-personal overlaps. */

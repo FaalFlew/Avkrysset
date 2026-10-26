@@ -2,7 +2,7 @@ using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TimePlanner.API.Data;
-using TimePlanner.API.DTOs.Organizations;
+using TimePlanner.API.Features.Queries.Organizations;
 using TimePlanner.API.Exceptions;
 using TimePlanner.API.Services;
 using TimePlanner.API.Utilities;
@@ -60,7 +60,7 @@ public class UpdateOrganizationCommandHandler : IRequestHandler<UpdateOrganizati
             .AnyAsync(o => o.Name == request.Name && o.Id != request.OrganizationId, cancellationToken);
         if (nameExists)
         {
-            throw new ConflictException($"An organization with the name '{request.Name}' already exists.");
+            throw CreateOrganizationCommandHandler.DuplicateName(request.Name);
         }
 
         organization.Name = request.Name;
@@ -70,14 +70,16 @@ public class UpdateOrganizationCommandHandler : IRequestHandler<UpdateOrganizati
         }
         // The UpdatedOnUtc/UpdatedByUserId will be set by the DbContext's SaveChangesAsync override.
 
-        await _context.SaveChangesAsync(cancellationToken);
-        var orgDto = new OrganizationDto
+        try
         {
-            Id = organization.Id,
-            Name = organization.Name,
-            OwnerId = organization.OwnerId,
-            TimeZoneId = organization.TimeZoneId
-        };
-        await _notificationService.OrganizationUpdated(request.OrganizationId, orgDto);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (DbErrors.IsUniqueViolation(ex))
+        {
+            // Only the name index can reject this update: another organization took the name at the same moment.
+            throw CreateOrganizationCommandHandler.DuplicateName(request.Name);
+        }
+        // Sent to every member: no role, no join codes.
+        await _notificationService.OrganizationUpdated(request.OrganizationId, OrganizationDtoMapper.For(organization, null));
     }
 }

@@ -99,6 +99,6 @@ public class UpdateOrganizationTaskCommandHandler : IRequestHandler<UpdateOrgani
         // One query for the notification payload (capabilities are per viewer, so none are sent).
         var updatedTaskDto = await TaskProjections.LoadAsync(_context, task.Id, cancellationToken);
 
-        await _notificationService.TaskUpdated(request.OrganizationId, updatedTaskDto);
+        await _notificationService.TaskUpdated(request.OrganizationId, updatedTaskDto, Array.Empty<Guid>()); // assignees unchanged
     }
 }

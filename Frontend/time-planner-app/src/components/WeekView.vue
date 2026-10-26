@@ -23,6 +23,9 @@
  *   cancelled drags emit `navigate` with the day to show. Columns are keyed by position, and the
  *   dragged task's own node stays mounted (invisible "anchor") while another week is shown.
  * - Moves are announced through the polite live region (uiStore.announce).
+ * Data: everything goes through the injected PlannerSource (components/planner/plannerSource.ts):
+ * My planner by default, an organization's schedule when OrgScheduleView provides one. The source
+ * decides overlaps (personal blocks, org only warns), permissions, categories and copy/paste.
  * Emits: navigate(day), advance(side)
  * Exposes: scrollToNow(smooth), autoScroll(smooth, force)
  */
@@ -33,14 +36,8 @@ import NowIndicator from "@/components/planner/NowIndicator.vue";
 import PlannerContextMenu from "@/components/planner/PlannerContextMenu.vue";
 import type { MenuItem } from "@/components/ui/types";
 import { blockExtent, layoutLanes, type LanePlacement } from "@/components/planner/laneLayout";
-import {
-  canDeleteTask,
-  canEditTask,
-  isOrgTask,
-  managedMessage,
-  organizationLabel,
-  overlapMessage,
-} from "@/lib/taskAccess";
+import { overlapMessage } from "@/lib/taskAccess";
+import { usePlannerSource } from "@/components/planner/plannerSource";
 import { CalendarPlus, CalendarPlus2, ChevronLeft, ChevronRight, ClipboardPaste, Copy } from "lucide-vue-next";
 import { hasOpenOverlay } from "@/components/ui/dialogStack";
 import {
@@ -60,7 +57,6 @@ import {
   TOUCH_SNAP_MINUTES,
 } from "@/components/planner/gridConstants";
 import {
-  findConflict,
   useKeyboardTaskMoves,
   useTaskDragAndDrop,
   type DragMode,
@@ -70,7 +66,6 @@ import { useTaskEditor } from "@/composables/useTaskEditor";
 import { useBreakpoint } from "@/composables/useMediaQuery";
 import { useNow, useToday } from "@/composables/useClock";
 import { useHotkeyScope } from "@/composables/useHotkeys";
-import { useTaskStore } from "@/stores/taskStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useClipboardStore } from "@/stores/clipboardStore";
 import { resolvePasteStart } from "@/lib/taskClipboard";
@@ -101,7 +96,6 @@ import {
   formatSlotAnnouncement,
   formatWeekdayMicro,
 } from "@/lib/plannerFormat";
-import { OTHER_COLOR } from "@/lib/categoryPalette";
 
 const props = withDefaults(
   defineProps<{
@@ -120,7 +114,7 @@ const emit = defineEmits<{
   advance: [side: -1 | 1];
 }>();
 
-const taskStore = useTaskStore();
+const source = usePlannerSource();
 const uiStore = useUIStore();
 const clipboard = useClipboardStore();
 const editor = useTaskEditor();
@@ -149,14 +143,10 @@ const visibleRange = computed(() => {
   return { start: startOfDayInstant(first), end: startOfDayInstant(addDays(last, 1)) };
 });
 
-const visibleTasks = computed(() => taskStore.tasks.filter((t) => isInRange(t.start, visibleRange.value)));
+const visibleTasks = computed(() => source.tasks().filter((t) => isInRange(t.start, visibleRange.value)));
 
 function categoryOf(task: Pick<Task, "categoryId" | "categoryColor" | "categoryName">) {
-  const category = taskStore.getCategoryById(task.categoryId);
-  return {
-    color: category?.color ?? task.categoryColor ?? OTHER_COLOR,
-    name: category?.name ?? task.categoryName,
-  };
+  return source.categoryOf(task);
 }
 
 // ------------------------------------------------------------------ fresh highlight
@@ -208,10 +198,10 @@ async function commitMove(task: Task, original: Task, mode: DragMode = "move"): 
   const hadFocus = document.activeElement?.closest?.(`[data-task-id="${task.id}"]`) !== null;
   const crossed = leftTheView(original);
   // Cross-week moves get a "Moved to Monday, October 12" toast with Undo (it also announces).
-  const ok = await taskStore.moveTask(task, original, {
+  const ok = await source.move(task, original, {
     announceDestination: crossed,
     // The server rejected the change as invalid (e.g. a legacy 30h duration): offer the editor.
-    errorAction: { label: "Edit", onClick: () => editor.openEdit(original) },
+    errorAction: { label: "Edit", onClick: () => source.openEdit(original) },
   });
   if (ok) {
     if (!crossed) uiStore.announce(formatMoveAnnouncement(task, mode === "move" ? "Moved" : "Resized"));
@@ -234,7 +224,7 @@ function onConflict(task: Task, other?: Task): void {
  * toast's own live region announces it.
  */
 function notifyReadOnly(task: Task): void {
-  const message = managedMessage(task);
+  const message = source.readOnlyMessage(task);
   if (uiStore.toast.isVisible && uiStore.toast.message === message) return;
   uiStore.showToast(message, "info", 3000);
 }
@@ -252,13 +242,14 @@ const drag = useTaskDragAndDrop({
   days: () => props.days,
   topInset: () => DAYHEAD_PX,
   leftInset: () => (scroller.value ? parseFloat(getComputedStyle(scroller.value).getPropertyValue("--gutter-w")) || 56 : 56),
-  tasks: () => taskStore.tasks,
+  tasks: () => source.tasks(),
+  conflictOf: (task) => source.conflictOf(task),
   commit: commitMove,
   onConflict,
-  isLoading: () => taskStore.isLoadingWeek,
+  isLoading: () => source.isLoading(),
   onEdgeAdvance: (side) => emit("advance", side),
-  // Org tasks an admin assigned to me are read-only (Q1): no drag, resize or long-press.
-  canDrag: (task) => canEditTask(task),
+  // Org tasks an admin assigned to a member are read-only (Q1): no drag, resize or long-press.
+  canDrag: (task) => source.canEdit(task),
   onDragBlocked: notifyReadOnly,
   onCancel: (original) => {
     holdAutoScroll();
@@ -270,7 +261,7 @@ const drag = useTaskDragAndDrop({
 
 /** Keyboard moves that leave the view: show the new day; a failed/conflicting one returns. */
 function returnToOriginal(id: string): void {
-  const original = taskStore.getTaskById(id);
+  const original = source.getTaskById(id);
   if (original && leftTheView(original)) {
     holdAutoScroll();
     emit("navigate", toDateKey(original.start));
@@ -280,7 +271,8 @@ function returnToOriginal(id: string): void {
 
 const keyboard = useKeyboardTaskMoves({
   days: () => props.days,
-  tasks: () => taskStore.tasks,
+  tasks: () => source.tasks(),
+  conflictOf: (task) => source.conflictOf(task),
   commit: async (task, original) => {
     const ok = await commitMove(task, original, "move");
     if (!ok) returnToOriginal(task.id);
@@ -291,7 +283,7 @@ const keyboard = useKeyboardTaskMoves({
     returnToOriginal(task.id);
   },
   onStep: (task) => uiStore.announce(formatSlotAnnouncement(task)),
-  canMove: (task) => canEditTask(task),
+  canMove: (task) => source.canEdit(task),
   onBlocked: notifyReadOnly,
   onNavigate: (day) => {
     holdAutoScroll();
@@ -360,18 +352,18 @@ const itemsByDay = computed(() => {
   const savingIds = keyboard.savingIds.value;
 
   const seen = new Set<string>();
-  for (const task of taskStore.tasks) {
+  for (const task of source.tasks()) {
     seen.add(task.id);
     if (task.id === dragId) continue;
     const override = overrides[task.id];
     const shown = override ?? task;
-    const conflict = !!override && !!findConflict(shown, taskStore.tasks);
+    const conflict = !!override && !!source.conflictOf(shown);
     push({ key: task.id, task: shown, variant: "task", saving: !!savingIds[task.id], conflict });
   }
   // A keyboard move into another week: once that week loads, the task may not be in the list.
   for (const [id, shown] of Object.entries(overrides)) {
     if (seen.has(id) || id === dragId) continue;
-    push({ key: id, task: shown, variant: "task", saving: !!savingIds[id], conflict: !!findConflict(shown, taskStore.tasks) });
+    push({ key: id, task: shown, variant: "task", saving: !!savingIds[id], conflict: !!source.conflictOf(shown) });
   }
 
   // The dragged task: the ghost at the pointer, plus its own node — a dashed placeholder where it
@@ -607,7 +599,7 @@ function openDraft(day: DateKey, index: number, fromMinutes: number, durationMin
       }
     : null;
   hover.value = null;
-  editor.openCreate({ start, durationH: minutes / 60, anchorRect });
+  source.openCreate({ start, durationH: minutes / 60, anchorRect });
 }
 
 // ------------------------------------------------------------------ copy, paste, duplicate
@@ -638,7 +630,7 @@ function taskOfBlock(element: Element | null | undefined): Task | null {
   const block = element?.closest?.<HTMLElement>("button.task-block--task[data-task-id]");
   if (!block || !scroller.value?.contains(block)) return null;
   const id = block.dataset.taskId!;
-  return keyboard.overrides.value[id] ?? taskStore.getTaskById(id) ?? null;
+  return keyboard.overrides.value[id] ?? source.getTaskById(id) ?? null;
 }
 
 /** The task block that has keyboard focus. */
@@ -655,14 +647,14 @@ function hoveredTask(): Task | null {
 /** Paste the copy at `start`; `focusResult` moves keyboard focus to the new task (chain pastes). */
 async function pasteAt(start: UtcIsoString, focusResult = false): Promise<void> {
   hover.value = null;
-  const created = await clipboard.paste(start);
+  const created = await source.paste(start);
   if (!created) return;
   flash(created.id);
   if (focusResult) refocusTask(created.id);
 }
 
-async function duplicate(task: Task, days: number): Promise<void> {
-  const created = await clipboard.duplicate(task, days);
+async function duplicate(task: Task, days: 1 | 7): Promise<void> {
+  const created = await source.duplicate(task, days);
   if (created) flash(created.id);
 }
 
@@ -671,7 +663,7 @@ useHotkeyScope({
     const task = hoveredTask() ?? focusedTask();
     if (!task) return false; // nothing of ours selected: the browser's copy
     keyboard.flush(task.id);
-    clipboard.copy(task);
+    source.copy(task);
   },
   "Mod+v": () => {
     const copied = clipboard.copied;
@@ -704,9 +696,9 @@ function taskMenuItems(task: Task): MenuItem[] {
       label: "Copy",
       icon: Copy,
       shortcut: ["Mod", "C"],
-      // Org tasks are copied as my own (personal) tasks.
-      description: isOrgTask(task) ? "As a personal task" : undefined,
-      onSelect: () => clipboard.copy(task),
+      // My planner copies org tasks as my own (personal) tasks.
+      description: source.copyNote(task),
+      onSelect: () => source.copy(task),
     },
     { id: "duplicate-day", label: "Duplicate to next day", icon: CalendarPlus, onSelect: () => void duplicate(task, 1) },
     { id: "duplicate-week", label: "Duplicate to next week", icon: CalendarPlus2, onSelect: () => void duplicate(task, 7) },
@@ -726,7 +718,7 @@ function onColumnContextMenu(event: MouseEvent, day: DateKey, index: number): vo
   const block = target?.closest<HTMLElement>(".task-block");
   if (block) {
     const id = block.matches("button.task-block--task") ? block.dataset.taskId : undefined;
-    const task = id ? keyboard.overrides.value[id] ?? taskStore.getTaskById(id) : undefined;
+    const task = id ? keyboard.overrides.value[id] ?? source.getTaskById(id) : undefined;
     if (!task) return;
     event.preventDefault();
     keyboard.flush(task.id);
@@ -781,13 +773,13 @@ function onTaskActivate(task: Task, event: MouseEvent): void {
   keyboard.flush(task.id);
   const shown = keyboard.overrides.value[task.id] ?? task;
   const target = event.currentTarget as HTMLElement | null;
-  editor.openEdit(shown, target?.getBoundingClientRect() ?? null);
+  source.openEdit(shown, target?.getBoundingClientRect() ?? null);
 }
 
 function onTaskKeydown(task: Task, event: KeyboardEvent): void {
   // Read-only org tasks (Q1): Enter/Space still open the read-only view; moving, resizing and
   // deleting are refused with an explanation (the store toasts on Delete).
-  if (!canEditTask(task) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+  if (!source.canEdit(task) && !event.altKey && !event.ctrlKey && !event.metaKey) {
     const blocked = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"];
     if (blocked.includes(event.key)) {
       event.preventDefault();
@@ -798,7 +790,7 @@ function onTaskKeydown(task: Task, event: KeyboardEvent): void {
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
       event.stopPropagation();
-      void taskStore.deleteTask(task.id); // refuses with a toast ("This task is managed in Acme.")
+      void source.remove(task.id); // refuses with a toast ("This task is managed in Acme.")
       return;
     }
   }
@@ -851,15 +843,15 @@ function onTaskKeydown(task: Task, event: KeyboardEvent): void {
 
 function deleteFocused(task: Task): void {
   // Not mine to delete (org task): the store refuses with a toast; focus stays put.
-  if (!canDeleteTask(task)) {
-    void taskStore.deleteTask(task.id);
+  if (!source.canDelete(task)) {
+    void source.remove(task.id);
     return;
   }
   // Move focus to a neighbouring block (or the grid) before the block disappears.
   const blocks = Array.from(scroller.value?.querySelectorAll<HTMLElement>("button.task-block") ?? []);
   const index = blocks.findIndex((b) => b.dataset.taskId === task.id);
   const neighbour = blocks[index + 1] ?? blocks[index - 1];
-  void taskStore.deleteTask(task.id);
+  void source.remove(task.id);
   void nextTick(() => {
     if (neighbour?.isConnected) neighbour.focus();
     else scroller.value?.focus({ preventScroll: true });
@@ -1214,11 +1206,12 @@ const gridStyle = computed(() => ({
           :saving="item.saving"
           :conflict="item.conflict"
           :fresh="freshId === item.task.id && item.variant === 'task'"
-          :resizable="!isCoarse && item.variant === 'task' && canEditTask(item.task)"
-          :hint-id="canEditTask(item.task) ? hintId : readOnlyHintId"
+          :resizable="!isCoarse && item.variant === 'task' && source.canEdit(item.task)"
+          :hint-id="source.canEdit(item.task) ? hintId : readOnlyHintId"
           :placement="item.placement"
-          :read-only="!canEditTask(item.task)"
-          :org-name="isOrgTask(item.task) ? organizationLabel(item.task) : null"
+          :read-only="!source.canEdit(item.task)"
+          :org-name="source.orgNameOf(item.task)"
+          :people="source.peopleOf(item.task)"
           @press="(e, mode) => onTaskPress(item.task, e, mode)"
           @activate="(e) => onTaskActivate(item.task, e)"
           @keydown="(e) => onTaskKeydown(item.task, e)"

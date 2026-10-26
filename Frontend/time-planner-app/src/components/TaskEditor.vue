@@ -17,10 +17,18 @@
  * Datetime rules preserved from the datetime hand-off: when the date and start fields are left
  * unchanged, the original start instant is kept exactly (DST fall-back safety); a DST-gap or
  * ambiguous time shows a hint.
+ *
+ * Org mode (EditorTarget "org": opened from an org schedule, or "New task" on an org page): saves
+ * through orgScheduleStore. Owner/Admin pick who it is for (MemberMultiSelect, ≥ 1; a member is
+ * assigned to themselves through /tasks/personal); editing saves the task, then the assignees when
+ * they changed and I may reassign. Overlaps never block (Q3): loaded tasks of the same people are
+ * listed as warnings ("Overlaps “Standup” for Kari"). When the org's zone shows other wall-clock
+ * times than mine, "03:00–04:00 Acme time" says when it is there. No templates (org endpoints take
+ * none); the current (possibly another admin's) category stays selectable.
  */
-import { computed, ref, watch } from "vue";
-import { RouterLink } from "vue-router";
-import { CalendarPlus, CalendarPlus2, CircleAlert, Copy, Ellipsis, Trash2, X } from "lucide-vue-next";
+import { computed, inject, ref, watch } from "vue";
+import { RouterLink, routeLocationKey } from "vue-router";
+import { CalendarPlus, CalendarPlus2, CircleAlert, Copy, Ellipsis, Globe, Trash2, TriangleAlert, X } from "lucide-vue-next";
 import type { Category, Task, TaskTemplate } from "@/types";
 import UiDialog from "@/components/ui/UiDialog.vue";
 import UiButton from "@/components/ui/UiButton.vue";
@@ -32,8 +40,11 @@ import type { MenuItem } from "@/components/ui/types";
 import CategoryChips from "@/components/planner/CategoryChips.vue";
 import DurationChips from "@/components/planner/DurationChips.vue";
 import CategoryEditor from "./CategoryEditor.vue";
+import MemberMultiSelect from "@/components/org/MemberMultiSelect.vue";
+import { contextFromParams } from "@/components/shell/navItems";
+import { orgPasteContext } from "@/components/planner/orgPlannerSource";
 import { useTasks } from "@/composables/useTasks";
-import { useTaskEditor } from "@/composables/useTaskEditor";
+import { useTaskEditor, type EditorTarget } from "@/composables/useTaskEditor";
 import { useBreakpoint } from "@/composables/useMediaQuery";
 import { isModKey } from "@/lib/platform";
 import {
@@ -44,6 +55,7 @@ import {
   formatDate,
   formatDurationMinutes,
   formatTime,
+  formatTimeInZone,
   formatTimeOfDay,
   isDateKey,
   isTimeOfDay,
@@ -51,6 +63,7 @@ import {
   resolveWallClock,
   splitInstant,
   toDateKey,
+  zoneDiffersFromActive,
   type UtcIsoString,
 } from "@/lib/datetime";
 import { displayTitle, formatTaskTimeRange } from "@/lib/plannerFormat";
@@ -62,6 +75,11 @@ import { freeTimeNote } from "@/lib/newTaskDuration";
 import { isMutationSlow } from "@/services/slowRequests";
 import { useClipboardStore } from "@/stores/clipboardStore";
 import { useUIStore } from "@/stores/uiStore";
+import { useOrgStore } from "@/stores/orgStore";
+import { useOrgScheduleStore } from "@/stores/orgScheduleStore";
+import { isAllowed } from "@/lib/orgPermissions";
+import { assigneeIdsOf, formatOverlapWarning, overlapWarnings } from "@/lib/orgSchedule";
+import type { SelectableMember } from "@/types/org";
 
 const TEMPLATE_PREVIEW_COUNT = 6;
 
@@ -83,19 +101,50 @@ const mode = computed(() => editorModeFor(task.value));
 const isEditing = computed(() => mode.value === "edit");
 const isReadOnly = computed(() => mode.value === "readonly");
 const orgName = computed(() => (task.value && isOrgTask(task.value) ? organizationLabel(task.value) : null));
+const currentUserId = useCurrentUserId();
+
+// ------------------------------------------------------------------ target (personal | org)
+const route = inject(routeLocationKey, null);
+const orgStore = useOrgStore();
+const orgSchedule = useOrgScheduleStore();
+const sameId = (a: string | null | undefined, b: string | null | undefined) =>
+  !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Where this session saves: the opener's target; else a new task follows the page's workspace
+ * (an org page → that org, for the member the schedule is filtered to, else me); an edit is personal.
+ */
+const target = computed<EditorTarget>(() => {
+  if (state.target) return state.target as EditorTarget;
+  if (state.mode === "edit") return { kind: "personal" };
+  const context = route ? contextFromParams(route.params) : null;
+  if (!context || context.kind !== "org") return { kind: "personal" };
+  const filtered = sameId(orgSchedule.orgId, context.orgId) ? orgSchedule.memberId : null;
+  const me = currentUserId.value;
+  return { kind: "org", orgId: context.orgId, defaultAssigneeIds: filtered ? [filtered] : me ? [me] : [] };
+});
+const orgTarget = computed(() => (target.value.kind === "org" ? target.value : null));
+const org = computed(() => (orgTarget.value ? (orgStore.orgById(orgTarget.value.orgId) ?? null) : null));
+const orgTargetName = computed(() => org.value?.name ?? (task.value ? orgName.value : null) ?? "your organization");
+
 const dialogTitle = computed(() => {
   if (isReadOnly.value) return `Task in ${orgName.value}`;
-  return isEditing.value ? "Edit task" : "New task";
+  if (isEditing.value) return "Edit task";
+  return orgTarget.value ? `New task in ${orgTargetName.value}` : "New task";
 });
-const canDelete = computed(() => !!task.value && canDeleteTask(task.value));
-const currentUserId = useCurrentUserId();
+const canDelete = computed(() => {
+  const t = task.value;
+  if (!t) return false;
+  return orgTarget.value ? orgSchedule.capabilitiesOf(t).canDelete : canDeleteTask(t);
+});
 /** "Assigned by Ana · Acme" / "Created by you · Acme" + "for you and 2 others" (see orgAttribution). */
 const attribution = computed(() => {
   const t = task.value;
   return t && orgName.value ? orgAttribution(t, currentUserId.value, isReadOnly.value) : null;
 });
 const orgLine = computed(() => attribution.value?.line ?? "");
-const orgForWhom = computed(() => attribution.value?.forWhom ?? null);
+// The assignee picker says it better when it is shown.
+const orgForWhom = computed(() => (showAssignees.value ? null : (attribution.value?.forWhom ?? null)));
 const assigneeNames = computed(() => attribution.value?.people ?? []);
 
 /**
@@ -125,6 +174,9 @@ const saving = ref(false);
 const showAllTemplates = ref(false);
 const categoryEditorOpen = ref(false);
 const templateRow = ref<HTMLElement | null>(null);
+/** Org mode: who the task is for (user ids). */
+const assigneeIds = ref<string[]>([]);
+const assigneeError = ref("");
 
 // The instant the form was filled from, and the fields it produced: unchanged fields keep the
 // exact original start (in the repeated hour of a DST fall-back, re-resolving "02:30" would
@@ -164,6 +216,9 @@ function initFields(): void {
   categoryError.value = "";
   saving.value = false;
   showAllTemplates.value = false;
+  const orgMode = orgTarget.value;
+  assigneeIds.value = orgMode ? (task ? assigneeIdsOf(task) : [...orgMode.defaultAssigneeIds]) : [];
+  assigneeError.value = "";
 }
 
 watch(
@@ -216,6 +271,80 @@ const startTimeHint = computed(() => {
   }
   return "";
 });
+
+// ------------------------------------------------------------------ org mode
+/** Owner/Admin choose who a new task is for, or reassign one they may reassign. */
+const showAssignees = computed(() => {
+  const t = orgTarget.value;
+  if (!t || isReadOnly.value) return false;
+  if (isEditing.value) return !!task.value && orgSchedule.capabilitiesOf(task.value).canReassign;
+  return isAllowed(orgStore.roleIn(t.orgId), "task.createForOthers");
+});
+
+const members = ref<SelectableMember[]>([]);
+const membersLoading = ref(false);
+const membersError = ref("");
+watch(
+  () => [state.session, showAssignees.value, orgTarget.value?.orgId] as const,
+  ([session, show, orgId]) => {
+    if (!state.open || !show || !orgId) return;
+    membersError.value = "";
+    membersLoading.value = !orgStore.selectable[orgId];
+    orgStore
+      .selectableMembers(orgId)
+      .then((list) => {
+        if (state.session === session) members.value = list;
+      })
+      .catch(() => {
+        if (state.session === session) membersError.value = "Couldn't load the members. The task stays with the people already chosen.";
+      })
+      .finally(() => {
+        if (state.session === session) membersLoading.value = false;
+      });
+  },
+  { immediate: true }
+);
+/** Active members, plus current assignees who no longer are (so they can be removed). */
+const memberOptions = computed<SelectableMember[]>(() => {
+  const list = [...members.value];
+  for (const a of task.value?.assignees ?? []) {
+    if (!list.some((m) => sameId(m.userId, a.userId))) list.push({ userId: a.userId, userEmail: a.email, displayName: a.displayName || a.email });
+  }
+  return list;
+});
+
+/** Who the task is for, for the overlap warnings. */
+const effectiveAssigneeIds = computed<string[]>(() => {
+  if (!orgTarget.value) return [];
+  if (showAssignees.value) return assigneeIds.value;
+  if (task.value) return assigneeIdsOf(task.value);
+  return currentUserId.value ? [currentUserId.value] : [];
+});
+
+const MAX_WARNINGS = 3;
+/** "Overlaps “Standup” for Kari" for loaded org tasks of the same people (never blocking, Q3). */
+const overlapNotes = computed<string[]>(() => {
+  const t = orgTarget.value;
+  const start = startInstant.value;
+  if (!t || !start || isReadOnly.value) return [];
+  const loaded = sameId(orgSchedule.orgId, t.orgId) ? orgSchedule.tasks : [];
+  const warnings = overlapWarnings(
+    { id: task.value?.id ?? null, start, duration: durationMin.value / 60, assigneeIds: effectiveAssigneeIds.value },
+    loaded
+  );
+  const notes = warnings.slice(0, MAX_WARNINGS).map((w) => formatOverlapWarning(w, currentUserId.value));
+  if (warnings.length > MAX_WARNINGS) notes.push(`And ${warnings.length - MAX_WARNINGS} more overlapping tasks`);
+  return notes;
+});
+
+/** "03:00–04:00 Acme time" when the org's clocks show other times than mine for this task. */
+function orgTimeFor(start: UtcIsoString | null, end: UtcIsoString | null): string {
+  const zone = org.value?.timeZoneId;
+  if (!zone || !start || !end) return "";
+  if (!zoneDiffersFromActive(zone, { start, end })) return "";
+  return `${formatTimeInZone(start, zone)}–${formatTimeInZone(end, zone)} ${org.value!.name} time`;
+}
+const orgTimeHint = computed(() => (orgTarget.value ? orgTimeFor(startInstant.value, endInstantValue.value) : ""));
 
 // Keep the planner's draft block in sync with the fields.
 watch([title, startInstant, durationMin, categoryId], () => {
@@ -310,11 +439,13 @@ function validate(): boolean {
     : editorCategories.value.length === 0
       ? "Add a category first."
       : "Pick a category.";
+  assigneeError.value = showAssignees.value && assigneeIds.value.length === 0 ? "Choose at least one person." : "";
   const firstInvalid = [
     [titleError.value, "#task-editor-title"],
     [dateError.value, "#task-editor-date"],
     [startError.value, "#task-editor-start"],
     [categoryError.value, ".editor__categories [role='radio'][tabindex='0'], .editor__categories button"],
+    [assigneeError.value, ".editor__assignees input[type='checkbox']"],
   ].find(([error]) => !!error);
   if (firstInvalid) {
     document.querySelector<HTMLElement>(`.task-editor ${firstInvalid[1]}`)?.focus();
@@ -333,6 +464,8 @@ async function save(): Promise<void> {
   saving.value = true;
   try {
     const duration = durationMin.value / 60;
+    const orgMode = orgTarget.value;
+    const chosen = showAssignees.value ? [...assigneeIds.value] : null;
     if (isEditing.value && task.value) {
       const updated: Task = {
         ...task.value,
@@ -341,7 +474,13 @@ async function save(): Promise<void> {
         duration,
         categoryId: categoryId.value,
       };
-      if (await updateTask(updated, { silentSuccess: true })) finish(updated);
+      const ok = orgMode
+        ? await orgSchedule.save(updated, chosen, memberOptions.value)
+        : await updateTask(updated, { silentSuccess: true });
+      if (ok) finish(updated);
+    } else if (orgMode) {
+      const created = await orgSchedule.create(orgMode.orgId, { title: trimmed, start, duration, categoryId: categoryId.value }, chosen);
+      if (created) finish(created);
     } else {
       const created = await addTask({ title: trimmed, start, duration, categoryId: categoryId.value });
       if (created) finish(created);
@@ -354,8 +493,10 @@ async function save(): Promise<void> {
 function remove(): void {
   const current = task.value;
   if (!current || !canDelete.value) return;
+  const orgMode = orgTarget.value;
   editor.close();
-  void deleteTask(current.id);
+  if (orgMode) void orgSchedule.remove(current.id, { task: current });
+  else void deleteTask(current.id);
 }
 
 // ------------------------------------------------------------------ copy / duplicate
@@ -385,8 +526,10 @@ function copyTask(): void {
 function duplicateTask(days: number): void {
   const current = task.value;
   if (!current) return;
+  const orgMode = orgTarget.value;
   editor.close();
-  void clipboard.duplicate(current, days);
+  if (orgMode) void clipboard.duplicateInOrg(current, days, orgPasteContext(orgMode.orgId));
+  else void clipboard.duplicate(current, days);
 }
 
 const moreItems = computed<MenuItem[]>(() => [
@@ -394,8 +537,9 @@ const moreItems = computed<MenuItem[]>(() => [
     id: "copy",
     label: "Copy",
     icon: Copy,
-    // Org tasks (assigned to me or created by me) are copied as personal tasks.
-    description: task.value && isOrgTask(task.value) ? "As a personal task" : undefined,
+    // My planner copies org tasks (assigned to me or created by me) as personal tasks; an org
+    // schedule pastes them as tasks of that org.
+    description: !orgTarget.value && task.value && isOrgTask(task.value) ? "As a personal task" : undefined,
     onSelect: copyTask,
   },
   { id: "duplicate-day", label: "Duplicate to next day", icon: CalendarPlus, onSelect: () => duplicateTask(1) },
@@ -408,6 +552,10 @@ const readOnlyWhen = computed(() => {
   if (!t) return "";
   return `${formatDate(t.start, "weekday")} · ${formatTaskTimeRange(t.start, t.duration)}`;
 });
+const readOnlyOrgTime = computed(() => {
+  const t = task.value;
+  return t && orgTarget.value ? orgTimeFor(t.start, addMinutes(t.start, t.duration * 60)) : "";
+});
 /**
  * Category of the read-only view. An assigned org task counts under its ORGANIZATION (as in
  * analytics and its task list) — never the creator's own (private) category name. The opener may
@@ -416,6 +564,8 @@ const readOnlyWhen = computed(() => {
 const readOnlyCategory = computed(() => {
   const t = task.value;
   if (!t) return { name: "", color: OTHER_COLOR };
+  // In the org's own schedule: the category its blocks show (the task's own).
+  if (orgTarget.value) return { name: t.categoryName, color: t.categoryColor || OTHER_COLOR };
   if (isOrgTask(t)) {
     const hint = state.categoryHint;
     return { name: hint?.name || organizationLabel(t), color: hint?.color || t.categoryColor || OTHER_COLOR };
@@ -473,7 +623,10 @@ const invalidStart = computed(() => !isDateKey(datePart.value) || !isTimeOfDay(t
       <dl class="ro__facts">
         <div class="ro__fact">
           <dt>When</dt>
-          <dd class="tabular">{{ readOnlyWhen }}</dd>
+          <dd class="tabular">
+            {{ readOnlyWhen }}
+            <span v-if="readOnlyOrgTime" class="ro__zone">{{ readOnlyOrgTime }}</span>
+          </dd>
         </div>
         <div class="ro__fact">
           <dt>Duration</dt>
@@ -535,8 +688,8 @@ const invalidStart = computed(() => !isDateKey(datePart.value) || !isTimeOfDay(t
         @keydown="onTitleKeydown"
       />
 
-      <!-- Templates (create mode) -->
-      <section v-if="!isEditing" class="editor__section" aria-labelledby="editor-templates-label">
+      <!-- Templates (create mode; not for org tasks, whose endpoints take no template) -->
+      <section v-if="!isEditing && !orgTarget" class="editor__section" aria-labelledby="editor-templates-label">
         <template v-if="templates.length > 0">
           <template v-if="filteredTemplates.length > 0">
             <p id="editor-templates-label" class="editor__caption">Templates · add instantly</p>
@@ -609,6 +762,10 @@ const invalidStart = computed(() => !isDateKey(datePart.value) || !isTimeOfDay(t
         />
       </fieldset>
       <p v-if="startTimeHint" class="editor__hint" role="note">{{ startTimeHint }}</p>
+      <p v-if="orgTimeHint" class="editor__zone tabular" role="note">
+        <Globe :size="14" aria-hidden="true" />
+        <span>{{ orgTimeHint }}</span>
+      </p>
 
       <div class="editor__section">
         <DurationChips v-model="durationMin" />
@@ -630,6 +787,26 @@ const invalidStart = computed(() => !isDateKey(datePart.value) || !isTimeOfDay(t
           <span>{{ categoryError }}</span>
         </p>
       </div>
+
+      <div v-if="showAssignees" class="editor__section editor__assignees">
+        <MemberMultiSelect
+          v-model="assigneeIds"
+          :members="memberOptions"
+          label="For"
+          :me-id="currentUserId"
+          :loading="membersLoading"
+          :hint="membersError || undefined"
+          :error="assigneeError || undefined"
+          @update:model-value="assigneeError = ''"
+        />
+      </div>
+
+      <ul v-if="overlapNotes.length > 0" class="editor__warnings" role="list" aria-live="polite">
+        <li v-for="(note, i) in overlapNotes" :key="i" class="editor__warning">
+          <TriangleAlert :size="14" aria-hidden="true" />
+          <span>{{ note }}</span>
+        </li>
+      </ul>
     </form>
 
     <template #footer>
@@ -911,5 +1088,47 @@ const invalidStart = computed(() => !isDateKey(datePart.value) || !isTimeOfDay(t
 
 .editor__delete {
   margin-right: auto;
+}
+
+/* ----- org mode ----- */
+.editor__zone {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: calc(var(--space-2) * -1);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+  color: var(--text-secondary);
+}
+.ro__zone {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+  color: var(--text-secondary);
+}
+.editor__warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid color-mix(in srgb, var(--warning-solid) 35%, transparent);
+  border-radius: var(--radius-md);
+  background-color: var(--warning-subtle);
+  list-style: none;
+}
+.editor__warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  font-size: var(--fs-12);
+  line-height: var(--lh-12);
+  color: var(--text-primary);
+}
+.editor__warning .lucide {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--warning-text);
 }
 </style>

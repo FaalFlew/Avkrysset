@@ -12,6 +12,8 @@
  * the node the pointer/touch sequence is attached to.
  * Colors: tinted category background + 3px inset category marker; text uses --block-text /
  * --block-meta (never white on the category color).
+ * Org schedule: `people` puts the assignees' initials in a round chip before the title ("KN +1")
+ * and "for Kari Nordmann and you" into the label (My planner shows the org monogram instead).
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { Task } from "@/types";
@@ -44,6 +46,8 @@ const props = withDefaults(
     readOnly?: boolean;
     /** Organization of an org task (badge + "…, Acme task" in the label). */
     orgName?: string | null;
+    /** Assignees of an org-schedule task: initials chip + "for …" in the label. */
+    people?: { initials: string; label: string } | null;
   }>(),
   {
     categoryName: undefined,
@@ -57,6 +61,7 @@ const props = withDefaults(
     placement: undefined,
     readOnly: false,
     orgName: null,
+    people: null,
   }
 );
 
@@ -118,10 +123,13 @@ const endDayMarker = computed(() => formatEndDayMarker(props.task.start, props.t
 const startTime = computed(() =>
   endDayMarker.value ? `${formatTime(props.task.start)} ${endDayMarker.value}` : formatTime(props.task.start)
 );
-const ariaLabel = computed(() => formatTaskLabel(props.task, props.categoryName, props.orgName));
+const ariaLabel = computed(() => {
+  const label = formatTaskLabel(props.task, props.categoryName, props.orgName);
+  return props.people ? `${label}, ${props.people.label}` : label;
+});
 /** Full text as a native tooltip (titles are truncated in short/narrow blocks). */
 const tooltip = computed(() =>
-  [title.value, timeRange.value, props.categoryName, props.orgName].filter(Boolean).join(" · ")
+  [title.value, timeRange.value, props.categoryName, props.orgName, props.people?.label].filter(Boolean).join(" · ")
 );
 const monogram = computed(() => (props.orgName ? orgMonogram(props.orgName) : ""));
 
@@ -212,10 +220,10 @@ onBeforeUnmount(() => detachGuard?.());
     <span v-if="resizable && canResizeTop" class="task-block__handle task-block__handle--top" aria-hidden="true" @pointerdown.stop="onHandleDown($event, 'top')" />
     <span class="task-block__body" aria-hidden="true">
       <template v-if="layout.kind === 'line'">
-        <span class="task-block__line"><span v-if="monogram" class="task-block__org">{{ monogram }}</span>{{ title }}<span class="task-block__meta-inline"> · {{ startTime }}</span></span>
+        <span class="task-block__line"><span v-if="monogram" class="task-block__org">{{ monogram }}</span><span v-if="people" class="task-block__people">{{ people.initials }}</span>{{ title }}<span class="task-block__meta-inline"> · {{ startTime }}</span></span>
       </template>
       <template v-else>
-        <span class="task-block__title"><span v-if="monogram" class="task-block__org">{{ monogram }}</span>{{ title }}</span>
+        <span class="task-block__title"><span v-if="monogram" class="task-block__org">{{ monogram }}</span><span v-if="people" class="task-block__people">{{ people.initials }}</span>{{ title }}</span>
         <span v-if="layout.showTime" class="task-block__time tabular">{{ layout.compactTime ? startTime : timeRange }}</span>
         <span v-if="layout.showCategory" class="task-block__category">{{ categoryName }}</span>
       </template>
@@ -226,10 +234,10 @@ onBeforeUnmount(() => detachGuard?.());
   <div v-else ref="rootEl" :class="classes" :style="style" aria-hidden="true">
     <span class="task-block__body">
       <template v-if="layout.kind === 'line'">
-        <span class="task-block__line"><span v-if="monogram" class="task-block__org">{{ monogram }}</span>{{ title }}<span class="task-block__meta-inline"> · {{ startTime }}</span></span>
+        <span class="task-block__line"><span v-if="monogram" class="task-block__org">{{ monogram }}</span><span v-if="people" class="task-block__people">{{ people.initials }}</span>{{ title }}<span class="task-block__meta-inline"> · {{ startTime }}</span></span>
       </template>
       <template v-else>
-        <span class="task-block__title"><span v-if="monogram" class="task-block__org">{{ monogram }}</span>{{ title }}</span>
+        <span class="task-block__title"><span v-if="monogram" class="task-block__org">{{ monogram }}</span><span v-if="people" class="task-block__people">{{ people.initials }}</span>{{ title }}</span>
         <span v-if="layout.showTime" class="task-block__time tabular">{{ layout.compactTime ? startTime : timeRange }}</span>
         <span v-if="layout.showCategory" class="task-block__category">{{ categoryName }}</span>
       </template>
@@ -337,6 +345,29 @@ onBeforeUnmount(() => detachGuard?.());
   line-height: 1;
   font-weight: var(--fw-semibold);
   vertical-align: 1px;
+}
+/* Assignee initials (org schedule): a round chip, unlike the square org monogram. */
+.task-block__people {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 14px;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background-color: color-mix(in srgb, var(--block-text) 12%, transparent);
+  color: var(--block-text);
+  font-size: 9px;
+  line-height: 1;
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.task-block--micro .task-block__people {
+  height: 11px;
+  font-size: 8px;
 }
 /* Read-only org tasks open a view on click but can't be moved: no "grab me" pointer. */
 .task-block.is-readonly {

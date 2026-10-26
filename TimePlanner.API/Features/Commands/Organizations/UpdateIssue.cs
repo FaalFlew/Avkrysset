@@ -1,8 +1,9 @@
+using System.Diagnostics.CodeAnalysis;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using TimePlanner.API.Data;
-using TimePlanner.API.DTOs.Organizations;
+using TimePlanner.API.Features.Queries.Organizations;
 using TimePlanner.API.Exceptions;
 using TimePlanner.API.Models.Organization;
 using TimePlanner.API.Services;
@@ -56,6 +57,43 @@ public class UpdateIssueCommandHandler : IRequestHandler<UpdateIssueCommand>
         var issue = await _context.Issues
             .FirstOrDefaultAsync(i => i.Id == request.IssueId && i.OrganizationId == request.OrganizationId, cancellationToken);
 
+        EnsureEditable(issue, request);
+
+        // Categories are personal. Keeping the issue's current category (which may belong to the admin who created
+        // it) is always allowed; choosing a different one requires one of the editor's own categories (decision Q2).
+        if (request.CategoryId != issue.CategoryId)
+        {
+            var categoryExists = await _context.Categories.AnyAsync(c => c.Id == request.CategoryId && c.UserId == currentUserId, cancellationToken);
+            if (!categoryExists)
+            {
+                throw new ValidationException("The specified category was not found for your user.");
+            }
+        }
+
+        // Only if the issue is still unconverted and in that panel: a promotion or a move racing this edit (both passed
+        // the checks above) must not be followed by an edit of the converted issue. ExecuteUpdate skips SaveChanges,
+        // so the audit columns are set here.
+        var now = DateTime.UtcNow;
+        var updated = await _context.Issues
+            .Where(i => i.Id == request.IssueId && i.OrganizationId == request.OrganizationId
+                        && i.IssuePanelId == request.PanelId && i.ConvertedToTaskItemId == null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(i => i.Title, request.Title)
+                .SetProperty(i => i.Notes, request.Notes)
+                .SetProperty(i => i.CategoryId, request.CategoryId)
+                .SetProperty(i => i.UpdatedByUserId, currentUserId)
+                .SetProperty(i => i.UpdatedOnUtc, now), cancellationToken);
+        if (updated == 0)
+        {
+            EnsureEditable(await _context.Issues.AsNoTracking()
+                .FirstOrDefaultAsync(i => i.Id == request.IssueId && i.OrganizationId == request.OrganizationId, cancellationToken), request);
+        }
+
+        await _notificationService.IssueUpdated(request.OrganizationId, await IssueProjections.LoadAsync(_context, issue.Id, cancellationToken));
+    }
+
+    private static void EnsureEditable([NotNull] Issue? issue, UpdateIssueCommand request)
+    {
         if (issue == null)
         {
             throw new KeyNotFoundException("Issue not found in this organization.");
@@ -72,32 +110,5 @@ public class UpdateIssueCommandHandler : IRequestHandler<UpdateIssueCommand>
         {
             throw new ConflictException("Cannot edit an issue that has already been converted to a task.");
         }
-
-        // Validate the category belongs to the current user (the editor)
-        var categoryExists = await _context.Categories.AnyAsync(c => c.Id == request.CategoryId && c.UserId == currentUserId, cancellationToken);
-        if (!categoryExists)
-        {
-            throw new ValidationException("The specified category was not found for your user.");
-        }
-
-        issue.Title = request.Title;
-        issue.Notes = request.Notes;
-        issue.CategoryId = request.CategoryId;
-
-        await _context.SaveChangesAsync(cancellationToken);
-
-        // --- NOTIFICATION LOGIC ---
-        var categoryName = await _context.Categories.Where(c => c.Id == issue.CategoryId).Select(c => c.Name).SingleAsync(cancellationToken);
-        var issueDto = new IssueDto
-        {
-            Id = issue.Id,
-            Title = issue.Title,
-            Notes = issue.Notes,
-            CategoryId = issue.CategoryId,
-            CategoryName = categoryName,
-            OrganizationId = issue.OrganizationId,
-            IssuePanelId = issue.IssuePanelId
-        };
-        await _notificationService.IssueUpdated(request.OrganizationId, issueDto);
     }
 }

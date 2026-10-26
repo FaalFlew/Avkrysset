@@ -65,6 +65,12 @@ public class UpdateTaskCommandHandler : IRequestHandler<UpdateTaskCommand>
             throw new ValidationException($"Category with ID {request.CategoryId} not found for this user.");
         }
 
+        // A changed template must be one of the user's own (keeping the current one is always allowed).
+        if (request.TemplateId != task.TemplateId)
+        {
+            await TaskRules.EnsureOwnTemplateAsync(_context, request.TemplateId, userId.Value, cancellationToken);
+        }
+
         // 3. Business Rule: Overlap Check against the user's planner (excluding the task being updated)
         var newEnd = TaskOverlap.EndOf(request.Start, request.Duration);
         await TaskOverlap.ThrowIfOverlapsAsync(

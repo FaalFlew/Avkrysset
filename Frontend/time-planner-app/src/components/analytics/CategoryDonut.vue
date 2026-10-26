@@ -9,6 +9,8 @@
  *   loading?: boolean — skeleton body
  *   refetching?: boolean — spinner in the header
  *   selectedId?: string | null — the task list's category filter (legend item shows it pressed)
+ *   interactive?: boolean — legend items and segments pick a category (default true); false on
+ *     pages without a task list to filter (organization analytics): the legend is plain text
  * Emits: select(id) — a legend item or a segment was clicked (the page filters the task list)
  * Colors follow the category (never its rank); the "n more" segment uses the neutral token.
  */
@@ -34,8 +36,9 @@ const props = withDefaults(
     loading?: boolean;
     refetching?: boolean;
     selectedId?: string | null;
+    interactive?: boolean;
   }>(),
-  { loading: false, refetching: false, selectedId: null }
+  { loading: false, refetching: false, selectedId: null, interactive: true }
 );
 
 const emit = defineEmits<{ select: [id: string] }>();
@@ -123,12 +126,13 @@ const chartOptions = computed<ChartOptions<"doughnut">>(() => {
     animation: { duration: t.animationMs, easing: "easeOutCubic" },
     // A category's segment filters the task list (the legend buttons do the same for keyboards).
     onClick: (_event: ChartEvent, elements: ActiveElement[]) => {
+      if (!props.interactive) return;
       const id = list[elements[0]?.index ?? -1]?.id;
       if (id) emit("select", id);
     },
     onHover: (event: ChartEvent, elements: ActiveElement[]) => {
       const canvas = (event.native?.target ?? null) as HTMLCanvasElement | null;
-      const id = list[elements[0]?.index ?? -1]?.id;
+      const id = props.interactive ? list[elements[0]?.index ?? -1]?.id : null;
       if (canvas?.style) canvas.style.cursor = id ? "pointer" : "default";
     },
     plugins: {
@@ -193,7 +197,18 @@ const tableColumns = [
       <div class="legend">
         <ol class="legend__list" role="list" aria-label="Categories by time">
           <li v-for="c in legend" :key="c.id">
+            <span v-if="!interactive" class="legend__item legend__item--static">
+              <span
+                class="legend__dot"
+                :style="{ backgroundColor: c.color || 'var(--chart-neutral)' }"
+                aria-hidden="true"
+              ></span>
+              <span class="legend__name" :title="c.name">{{ c.name }}</span>
+              <span class="legend__hours">{{ formatHours(c.hours) }}</span>
+              <span class="legend__share">{{ formatPercent(c.share) }}</span>
+            </span>
             <button
+              v-else
               type="button"
               class="legend__item"
               :class="{ 'is-selected': selectedId === c.id }"
@@ -340,6 +355,12 @@ const tableColumns = [
 }
 .legend__item:hover {
   background-color: var(--bg-subtle);
+}
+.legend__item--static {
+  cursor: default;
+}
+.legend__item--static:hover {
+  background: none;
 }
 .legend__item.is-selected {
   background-color: var(--accent-subtle);
