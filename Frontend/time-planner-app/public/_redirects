@@ -1,0 +1,3 @@
+# Netlify: the app uses history-mode routing, so any path that isn't a real file (e.g. /invitations/<token>,
+# /confirm-email?...,/orgs/<id>/board after a reload) must serve index.html. Existing files (assets) are served first.
+/*    /index.html   200
