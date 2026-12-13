@@ -60,9 +60,10 @@ public class ResendConfirmationEmailCommandHandler : IRequestHandler<ResendConfi
                             $"<p>If you did not make this request, you can safely ignore this email.</p>" +
                             $"<p>Thank you,</p><p>The Time Planner Team</p>";
 
-            await _emailService.SendEmailAsync(user.Email!, "Confirm Your Email Address", emailBody);
-
-            _logger.LogInformation("New confirmation email sent to {Email}", request.Email);
+            if (await _emailService.SendEmailAsync(user.Email!, "Confirm Your Email Address", emailBody))
+                _logger.LogInformation("New confirmation email sent to {Email}", request.Email);
+            else
+                _logger.LogWarning("New confirmation email could NOT be sent to {Email} (see the email error above)", request.Email);
         }
         else
         {

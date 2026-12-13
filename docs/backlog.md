@@ -69,7 +69,8 @@ calendar filtered by project (one calendar catches double-bookings across projec
   template ownership (the frontend only sends the user's own template ids since the copy/paste work).~~ — DONE in
   `feature/org-api` (42f2363, 2026-10-25): 400 unless the template is the user's own (a template they deleted still counts);
   `UpdateTask` only checks a changed template.
-- The API logs "Confirmation email sent" even when no Postmark token is configured (nothing is sent; misleading log).
+- ~~The API logs "Confirmation email sent" even when no Postmark token is configured~~ — DONE 2026-12-13 (callers log a
+  warning when sending fails; startup logs the Postmark token fingerprint; a non-"OK" Postmark answer is a warning).
 - The CSV formula-injection guard doesn't treat a leading `\r` as dangerous (client and server).
 - Report CSVs requested without `locale` fall back to invariant labels ("2026 January – 2026 December"); the app always sends
   `locale`, so only direct API users see it.

@@ -45,15 +45,17 @@ public class InviteUserCommandHandler : IRequestHandler<InviteUserCommand, Organ
     private readonly IEmailService _emailService;
     private readonly IConfiguration _configuration;
     private readonly IOrganizationNotificationService _notificationService;
+    private readonly ILogger<InviteUserCommandHandler> _logger;
 
     public InviteUserCommandHandler(ApplicationDbContext context, ICurrentUserService currentUserService, IEmailService emailService,
-        IConfiguration configuration, IOrganizationNotificationService notificationService)
+        IConfiguration configuration, IOrganizationNotificationService notificationService, ILogger<InviteUserCommandHandler> logger)
     {
         _context = context;
         _currentUserService = currentUserService;
         _emailService = emailService;
         _configuration = configuration;
         _notificationService = notificationService;
+        _logger = logger;
     }
 
     public async Task<OrganizationInvitationDto> Handle(InviteUserCommand request, CancellationToken cancellationToken)
@@ -131,7 +133,8 @@ public class InviteUserCommandHandler : IRequestHandler<InviteUserCommand, Organ
                         $"<p><a href=\"{WebUtility.HtmlEncode(acceptLink)}\">View invitation</a></p>" +
                         $"<p>If you were not expecting this, you can safely ignore this email.</p>";
 
-        await _emailService.SendEmailAsync(email, $"You're invited to join {organization.Name} on Time Planner", emailBody);
+        if (!await _emailService.SendEmailAsync(email, $"You're invited to join {organization.Name} on Time Planner", emailBody))
+            _logger.LogWarning("Invitation email could NOT be sent to {Email} (see the email error above)", email);
 
         await _notificationService.InvitationsChanged(request.OrganizationId);
         await _notificationService.MyInvitationsChanged(email);

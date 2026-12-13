@@ -247,6 +247,12 @@ try
         }
     }
 
+    // Email self-check: which Postmark token this host really uses (a short hash, never the token itself),
+    // so a token overridden by an Azure setting or a stale deployed file shows up in the log.
+    var postmark = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<PostmarkSettings>>().Value;
+    app.Logger.LogInformation("Email self-check: Postmark token fingerprint {Fingerprint}, sender {FromEmail}.",
+        EmailService.TokenFingerprint(postmark.ServerToken), postmark.FromEmail);
+
     // 1. Forwarded Headers (CRITICAL FOR AZURE LINUX/WINDOWS PROXIES)
     app.UseForwardedHeaders(new ForwardedHeadersOptions
     {
