@@ -132,9 +132,20 @@ public sealed class ValidationBehaviorTests
     [InlineData("short", "Password must be at least 8 characters long.")]
     [InlineData("alllowercase1!", "Password must contain at least one uppercase letter.")]
     [InlineData("Valid-Passw0rd", null)]
+    [InlineData("NoSymbols123", null)] // symbols are allowed but no longer required
     public void Register_reports_the_first_password_problem_only(string password, string? message)
     {
         var errors = Errors(new RegisterCommandValidator(), new RegisterCommand("someone@example.com", password, null));
+
+        Assert.Equal(message is null ? Array.Empty<string>() : new[] { message }, errors);
+    }
+
+    [Theory]
+    [InlineData("NoSymbols123", null)]
+    [InlineData("nouppercase1", "Password must contain at least one uppercase letter.")]
+    public void Reset_password_uses_the_same_rules_as_registration(string password, string? message)
+    {
+        var errors = Errors(new ResetPasswordCommandValidator(), new ResetPasswordCommand("user-id", "token", password));
 
         Assert.Equal(message is null ? Array.Empty<string>() : new[] { message }, errors);
     }

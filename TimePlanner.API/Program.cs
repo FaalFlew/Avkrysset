@@ -81,7 +81,7 @@ try
         options.Password.RequiredLength = 8;
         options.Password.RequireLowercase = true;
         options.Password.RequireUppercase = true;
-        options.Password.RequireNonAlphanumeric = true;
+        options.Password.RequireNonAlphanumeric = false; // symbols allowed, not required (owner's choice 2026-12)
         options.User.RequireUniqueEmail = true;
     })
     .AddEntityFrameworkStores<ApplicationDbContext>()
