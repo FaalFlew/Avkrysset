@@ -59,9 +59,10 @@ public class ForgotPasswordCommandHandler : IRequestHandler<ForgotPasswordComman
                             $"<p>If you did not request a password reset, you can safely ignore this email.</p>" +
                             $"<p>Thank you,</p><p>The Time Planner Team</p>";
 
-            await _emailService.SendEmailAsync(user.Email!, "Reset Your Password", emailBody);
-
-            _logger.LogInformation("Password reset email sent to {Email}", request.Email);
+            if (await _emailService.SendEmailAsync(user.Email!, "Reset Your Password", emailBody))
+                _logger.LogInformation("Password reset email sent to {Email}", request.Email);
+            else
+                _logger.LogWarning("Password reset email could NOT be sent to {Email} (see the email error above)", request.Email);
         }
         else
         {

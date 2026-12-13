@@ -208,8 +208,10 @@ public class RegisterCommandHandler : IRequestHandler<RegisterCommand>
                         $"<p><a href='{confirmationLink}'>Confirm my email</a></p>" +
                         $"<p>Thank you,</p><p>The Time Planner Team</p>";
 
-        await _emailService.SendEmailAsync(user.Email!, "Confirm Your Email Address", emailBody);
-        _logger.LogInformation("Confirmation email sent to {Email}", user.Email);
+        if (await _emailService.SendEmailAsync(user.Email!, "Confirm Your Email Address", emailBody))
+            _logger.LogInformation("Confirmation email sent to {Email}", user.Email);
+        else
+            _logger.LogWarning("Confirmation email could NOT be sent to {Email} (see the email error above)", user.Email);
     }
 
     private static bool HasAnyData(MigrationData data) =>

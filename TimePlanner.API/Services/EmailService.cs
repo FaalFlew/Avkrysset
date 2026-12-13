@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Options;
 using PostmarkDotNet;
 using TimePlanner.API.Services;
@@ -23,6 +25,10 @@ public class EmailService : IEmailService
         _settings = settings.Value;
         _logger = logger;
     }
+
+    /// <summary>A short, non-reversible fingerprint of the token (first 8 hex chars of its SHA-256), safe to log.</summary>
+    public static string TokenFingerprint(string? token) =>
+        string.IsNullOrEmpty(token) ? "(none)" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))[..8];
 
     public async Task<bool> SendEmailAsync(string toEmail, string subject, string htmlContent)
     {
@@ -51,8 +57,18 @@ public class EmailService : IEmailService
 
             if (response.Status == PostmarkStatus.Success)
             {
-                _logger.LogInformation("Email to {ToEmail} sent successfully via Postmark. MessageID: {MessageID}",
-                    toEmail, response.MessageID);
+                // Postmark answers "OK" for a real send. Its test token answers "Test job accepted" and never
+                // delivers, so anything other than "OK" is worth a warning.
+                if (string.Equals(response.Message, "OK", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogInformation("Email to {ToEmail} sent successfully via Postmark. MessageID: {MessageID}",
+                        toEmail, response.MessageID);
+                }
+                else
+                {
+                    _logger.LogWarning("Postmark accepted the email to {ToEmail} with \"{Message}\" (not \"OK\"): it may not be delivered. MessageID: {MessageID}",
+                        toEmail, response.Message, response.MessageID);
+                }
                 return true;
             }
             else
