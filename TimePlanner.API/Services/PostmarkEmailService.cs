@@ -1,34 +1,32 @@
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Extensions.Options;
 using PostmarkDotNet;
-using TimePlanner.API.Services;
 
 namespace TimePlanner.API.Services;
 
-// A simple DTO to hold our settings
+/// <summary>Postmark settings (section "PostmarkSettings"). Only used when Email:Provider is "Postmark".</summary>
 public class PostmarkSettings
 {
     public string ServerToken { get; set; } = string.Empty;
+    /// <summary>Legacy sender settings; Email:FromEmail / Email:FromName take precedence.</summary>
     public string FromEmail { get; set; } = string.Empty;
     public string FromName { get; set; } = string.Empty;
 }
 
-
-public class EmailService : IEmailService
+/// <summary>Sends email through the Postmark API (Email:Provider = "Postmark").</summary>
+public class PostmarkEmailService : IEmailService
 {
-    private readonly ILogger<EmailService> _logger;
+    private readonly ILogger<PostmarkEmailService> _logger;
     private readonly PostmarkSettings _settings;
+    private readonly string _fromEmail;
+    private readonly string _fromName;
 
-    public EmailService(IOptions<PostmarkSettings> settings, ILogger<EmailService> logger)
+    public PostmarkEmailService(IOptions<PostmarkSettings> settings, IOptions<EmailSettings> email, ILogger<PostmarkEmailService> logger)
     {
         _settings = settings.Value;
+        _fromEmail = string.IsNullOrWhiteSpace(email.Value.FromEmail) ? _settings.FromEmail : email.Value.FromEmail;
+        _fromName = string.IsNullOrWhiteSpace(email.Value.FromName) ? _settings.FromName : email.Value.FromName;
         _logger = logger;
     }
-
-    /// <summary>A short, non-reversible fingerprint of the token (first 8 hex chars of its SHA-256), safe to log.</summary>
-    public static string TokenFingerprint(string? token) =>
-        string.IsNullOrEmpty(token) ? "(none)" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))[..8];
 
     public async Task<bool> SendEmailAsync(string toEmail, string subject, string htmlContent)
     {
@@ -46,7 +44,7 @@ public class EmailService : IEmailService
             var message = new PostmarkMessage
             {
                 To = toEmail,
-                From = $"{_settings.FromName} <{_settings.FromEmail}>",
+                From = $"{_fromName} <{_fromEmail}>",
                 TrackOpens = true,
                 Subject = subject,
                 HtmlBody = htmlContent,

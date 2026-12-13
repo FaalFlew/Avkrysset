@@ -125,8 +125,7 @@ try
     });
 
     // CUSTOM SERVICES
-    builder.Services.Configure<PostmarkSettings>(builder.Configuration.GetSection("PostmarkSettings"));
-    builder.Services.AddScoped<IEmailService, EmailService>();
+    builder.Services.AddEmailSender(builder.Configuration);
     builder.Services.AddHttpContextAccessor();
     builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
     builder.Services.AddScoped<ITokenService, TokenService>();
@@ -247,11 +246,21 @@ try
         }
     }
 
-    // Email self-check: which Postmark token this host really uses (a short hash, never the token itself),
-    // so a token overridden by an Azure setting or a stale deployed file shows up in the log.
-    var postmark = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<PostmarkSettings>>().Value;
-    app.Logger.LogInformation("Email self-check: Postmark token fingerprint {Fingerprint}, sender {FromEmail}.",
-        EmailService.TokenFingerprint(postmark.ServerToken), postmark.FromEmail);
+    // Email self-check: which sender this host uses and a short hash of its secret (never the secret itself),
+    // so a missing key, or one overridden by an Azure setting or a stale deployed file, shows up in the log.
+    var emailSettings = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<EmailSettings>>().Value;
+    if (EmailServiceRegistration.UsesPostmark(app.Configuration))
+    {
+        var postmark = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<PostmarkSettings>>().Value;
+        app.Logger.LogInformation("Email self-check: provider Postmark, token fingerprint {Fingerprint}, sender {FromEmail}.",
+            EmailServiceRegistration.SecretFingerprint(postmark.ServerToken), emailSettings.FromEmail);
+    }
+    else
+    {
+        var smtp = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SmtpSettings>>().Value;
+        app.Logger.LogInformation("Email self-check: provider SMTP {Host}:{Port} as {Username}, password fingerprint {Fingerprint}, sender {FromEmail}.",
+            smtp.Host, smtp.Port, smtp.Username, EmailServiceRegistration.SecretFingerprint(smtp.Password), emailSettings.FromEmail);
+    }
 
     // 1. Forwarded Headers (CRITICAL FOR AZURE LINUX/WINDOWS PROXIES)
     app.UseForwardedHeaders(new ForwardedHeadersOptions
