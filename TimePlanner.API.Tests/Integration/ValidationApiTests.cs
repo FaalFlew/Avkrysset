@@ -232,6 +232,20 @@ public sealed class ValidationApiTests
         await AssertBadRequestAsync(login, "A valid email address is required.");
     }
 
+    [Fact]
+    public async Task A_password_without_symbols_is_accepted_by_validation_and_Identity()
+    {
+        var client = _fixture.Factory.CreateClient();
+
+        var register = await client.PostAsJsonAsync("/api/auth/register", new
+        {
+            email = $"nosymbol-{Guid.NewGuid():N}@tests.local",
+            password = "NoSymbols123"
+        });
+
+        Assert.True(register.StatusCode == HttpStatusCode.OK, await register.Content.ReadAsStringAsync());
+    }
+
     private static object TaskBody(TestUser user, string title, string start, double duration) =>
         new { title, start, duration, categoryId = user.CategoryId };
 

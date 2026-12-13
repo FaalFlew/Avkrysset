@@ -9,7 +9,7 @@ export { meetsPasswordRules, PASSWORD_RULES } from "./passwordRules";
  *   password: string
  *   id?: string — id of the list (point the password input's aria-describedby at it)
  * Rows show CircleCheck (success) when met, Circle (tertiary) otherwise, plus sr-only state.
- * A debounced polite live region announces "x of 5 requirements met".
+ * A debounced polite live region announces "x of N requirements met".
  * Also exported from this module (and from ./passwordRules): meetsPasswordRules(pw), PASSWORD_RULES.
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue";
